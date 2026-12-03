@@ -6,6 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { EnvConfig } from '../envConfig';
 import { CodingToolHost, type ToolContext, type ToolHost } from '../tools';
+import { runLiveDelegation } from './liveDelegation';
+import {
+  hangupOpenAiLiveSession,
+  negotiateOpenAiLiveSession,
+  OpenAiLiveSideband,
+} from './openaiLive';
 import { negotiateOpenAiRealtimeCall, OpenAiRealtimeSideband } from './openaiRealtime';
 import { VoiceService } from './service';
 
@@ -13,10 +19,19 @@ vi.mock('./openaiRealtime', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./openaiRealtime')>();
   return {
     ...actual,
+    hangupOpenAiRealtimeCall: vi.fn(async () => {}),
     negotiateOpenAiRealtimeCall: vi.fn(),
     OpenAiRealtimeSideband: vi.fn(),
   };
 });
+
+vi.mock('./openaiLive', () => ({
+  hangupOpenAiLiveSession: vi.fn(async () => {}),
+  negotiateOpenAiLiveSession: vi.fn(),
+  OpenAiLiveSideband: vi.fn(),
+}));
+
+vi.mock('./liveDelegation', () => ({ runLiveDelegation: vi.fn() }));
 
 const tempDirs: string[] = [];
 
@@ -70,9 +85,12 @@ function makeToolContext(sessionId: string): ToolContext {
 describe('VoiceService', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.clearAllMocks();
+    vi.stubEnv('OPENAI_VOICE_PROVIDER', undefined);
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await Promise.all(
       tempDirs.splice(0).map(async (dir) => {
         await fs.rm(dir, { recursive: true, force: true });
@@ -142,7 +160,7 @@ describe('VoiceService', () => {
           conversation?.journal.find((entry) => entry.kind === 'tool_result')?.payload,
         ).toEqual(result);
       } finally {
-        service.shutdown();
+        await service.shutdown();
       }
     },
     15_000,
@@ -161,6 +179,7 @@ describe('VoiceService', () => {
     );
     await service.init();
     expect(service.capabilities().agentRealtime.status).toBe('not-configured');
+    await service.shutdown();
   });
 
   it('creates a conversation and session', async () => {
@@ -183,7 +202,7 @@ describe('VoiceService', () => {
 
     const loaded = await service.getSession(created.session.id);
     expect(loaded?.conversationId).toBe(created.conversationId);
-    service.shutdown();
+    await service.shutdown();
   });
 
   it('persists heartbeat lease timestamps', async () => {
@@ -203,6 +222,221 @@ describe('VoiceService', () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     const heartbeated = await service.heartbeat(created.session.id);
     expect(heartbeated?.updatedAtMs).toBeGreaterThanOrEqual(before);
-    service.shutdown();
+    await service.shutdown();
+  });
+});
+
+describe('VoiceService with GPT-Live', () => {
+  let service: VoiceService;
+  let dataDir: string;
+  let providerEvent: (event: Record<string, unknown>) => void | Promise<void>;
+  const connect = vi.fn(async () => {});
+  const send = vi.fn();
+  const endSession = vi.fn(async () => {});
+  const close = vi.fn();
+  const callTool = vi.fn(async () => ({ ok: true, title: 'Groceries' }));
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    vi.stubEnv('OPENAI_VOICE_PROVIDER', 'live');
+    vi.stubEnv('OPENAI_LIVE_MODEL', 'gpt-live-1.1');
+    vi.stubEnv('OPENAI_LIVE_VOICE', 'marin');
+    vi.stubEnv('OPENAI_LIVE_BACKEND_MODEL', 'fixture/text-model');
+    vi.mocked(negotiateOpenAiLiveSession).mockResolvedValue({
+      answerSdp: 'live-answer',
+      providerCallId: 'live_test',
+    });
+    vi.mocked(OpenAiLiveSideband).mockImplementation((_apiKey, _providerId, onEvent) => {
+      providerEvent = onEvent;
+      return { connect, send, endSession, close } as unknown as OpenAiLiveSideband;
+    });
+    dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'voice-live-'));
+    service = new VoiceService(
+      {
+        envConfig: makeEnv({ dataDir, apiKey: 'test-key' }),
+        toolHost: {
+          async listTools() {
+            return [
+              { name: 'lists_get', description: 'Look up a list', parameters: { type: 'object' } },
+              {
+                name: 'lists_delete',
+                description: 'Delete a list',
+                parameters: { type: 'object' },
+              },
+              {
+                name: 'interaction_end',
+                description: 'End the conversation',
+                parameters: { type: 'object' },
+              },
+              {
+                name: 'unlisted',
+                description: 'Outside the voice allowlist',
+                parameters: { type: 'object' },
+              },
+            ];
+          },
+          callTool,
+        },
+        createToolContext: makeToolContext,
+        toolAllowlist: ['lists_*', 'interaction_end'],
+        toolDenylist: ['lists_delete'],
+      },
+      dataDir,
+    );
+    await service.init();
+  });
+
+  afterEach(async () => {
+    await service.shutdown();
+    vi.unstubAllEnvs();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  async function speakAndDelegate(text: string): Promise<void> {
+    await providerEvent({
+      type: 'session.input_transcript.delta',
+      event_id: 'utterance',
+      delta: text,
+      start_ms: 500,
+      end_ms: 1000,
+    });
+    await providerEvent({
+      type: 'session.delegation.created',
+      offset_ms: 1100,
+      delegation: { id: 'delegation_1', target: 'client' },
+    });
+  }
+
+  it('uses the local tool host and returns the delegation result through the Live sideband', async () => {
+    expect(service.capabilities().agentRealtime).toEqual({
+      status: 'ready',
+      provider: 'live',
+      model: 'gpt-live-1.1',
+      voice: 'marin',
+    });
+    vi.mocked(runLiveDelegation).mockImplementationOnce(async (options) => {
+      expect(options.modelSpec).toBe('fixture/text-model');
+      expect(options.transcript).toContain('Find my groceries list');
+      expect(options.tools.map((tool) => tool.name)).toEqual(['lists_get', 'interaction_end']);
+      const result = await options.executeTool({
+        name: 'lists_get',
+        callId: 'list_1',
+        argsJson: '{}',
+      });
+      expect(result).toEqual({ ok: true, title: 'Groceries' });
+      return 'Your list is Groceries.';
+    });
+    const { session, conversationId } = await service.createSession({
+      listsInstanceId: 'personal',
+    });
+    await expect(
+      service.negotiateOffer({ sessionId: session.id, offerSdp: 'offer' }),
+    ).resolves.toEqual({
+      answerSdp: 'live-answer',
+      providerCallId: 'live_test',
+    });
+    expect(negotiateOpenAiRealtimeCall).not.toHaveBeenCalled();
+    await speakAndDelegate('Find my groceries list.');
+    await vi.waitFor(
+      () =>
+        expect(send).toHaveBeenCalledWith({
+          type: 'session.commentary.append',
+          delegation_id: 'delegation_1',
+          content: 'Your list is Groceries.',
+          event_id: expect.any(String),
+        }),
+      { timeout: 3_000 },
+    );
+    expect(callTool).toHaveBeenCalledWith(
+      'lists_get',
+      '{"instance_id":"personal"}',
+      expect.objectContaining({
+        sessionId: `voice:${conversationId}`,
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    await service.closeSession(session.id);
+    expect(endSession).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect((await service.getConversation(conversationId))?.journal).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'user_transcript', text: 'Find my groceries list.' }),
+        expect.objectContaining({ kind: 'tool_result', toolName: 'lists_get' }),
+      ]),
+    );
+    expect(await service.getSession(session.id)).toMatchObject({
+      state: 'closed',
+      lastError: null,
+    });
+  });
+
+  it('ends a Live call when the backend uses interaction_end', async () => {
+    const { session } = await service.createSession({});
+    let delegationSignal: AbortSignal | undefined;
+    vi.mocked(runLiveDelegation).mockImplementationOnce(async (options) => {
+      delegationSignal = options.signal;
+      await options.executeTool({ name: 'interaction_end', callId: 'end_1', argsJson: '{}' });
+      return 'Goodbye';
+    });
+    await service.negotiateOffer({ sessionId: session.id, offerSdp: 'offer' });
+    await speakAndDelegate('Please end this call.');
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    expect(delegationSignal?.aborted).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    expect(callTool).not.toHaveBeenCalled();
+    expect(await service.events(session.id, 0)).toContainEqual(
+      expect.objectContaining({ type: 'closed', reason: 'agent_end' }),
+    );
+  });
+
+  it('cleans up a negotiated provider session if the client closes before the answer arrives', async () => {
+    const { session } = await service.createSession({});
+    let finishOffer: ((answer: { answerSdp: string; providerCallId: string }) => void) | undefined;
+    vi.mocked(negotiateOpenAiLiveSession).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOffer = resolve;
+        }),
+    );
+    const offer = service.negotiateOffer({ sessionId: session.id, offerSdp: 'offer' });
+    const rejection = expect(offer).rejects.toThrow('Voice session closed during negotiation');
+    await vi.waitFor(() => expect(finishOffer).toBeDefined());
+    await expect(
+      service.negotiateOffer({ sessionId: session.id, offerSdp: 'duplicate' }),
+    ).rejects.toThrow('Voice session is unavailable for negotiation');
+    await service.closeSession(session.id);
+    finishOffer!({ answerSdp: 'live-answer', providerCallId: 'live_cancelled' });
+    await rejection;
+    expect(hangupOpenAiLiveSession).toHaveBeenCalledWith({
+      apiKey: 'test-key',
+      providerCallId: 'live_cancelled',
+    });
+    expect(connect).not.toHaveBeenCalled();
+    expect((await service.getSession(session.id))?.state).toBe('closed');
+  });
+
+  it('ends the previous Live provider session before reusing its voice conversation', async () => {
+    const prior = await service.createSession({});
+    await service.negotiateOffer({ sessionId: prior.session.id, offerSdp: 'offer' });
+    await providerEvent({
+      type: 'session.output_transcript.delta',
+      event_id: 'reply_1',
+      delta: 'Remember this reply.',
+      start_ms: 0,
+      end_ms: 1000,
+    });
+
+    const next = await service.createSession({ conversationId: prior.conversationId });
+    expect(endSession).toHaveBeenCalledTimes(1);
+    expect((await service.getSession(prior.session.id))?.state).toBe('closed');
+
+    await service.negotiateOffer({ sessionId: next.session.id, offerSdp: 'next-offer' });
+    expect(negotiateOpenAiLiveSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        session: expect.objectContaining({
+          input: [{ role: 'assistant', text: 'Remember this reply.' }],
+        }),
+      }),
+    );
   });
 });

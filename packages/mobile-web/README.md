@@ -202,6 +202,8 @@ The following patches are applied automatically on `android:sync`:
   the event socket reconnects; reconnecting does not replay historical notifications.
 - This replaces only the retired adapter integration in Android Thread voice. Browser speech
   recognition/output and the separate conversational OpenAI Realtime mode keep their own paths.
+- Select **Realtime** in Android voice settings to use duplex voice. The Assistant server chooses
+  OpenAI Realtime or GPT-Live through its voice provider setting. [Server-side voice setup](../../docs/CONFIG.md#realtime-voice-android)
 - Android-native voice settings now include a client-side `TTS gain` slider for native playback,
   clamped to `25%`-`500%`, and applied as PCM software gain inside the Android player.
 - Android-native recognition also plays positive/negative PCM cue tones on the same native media

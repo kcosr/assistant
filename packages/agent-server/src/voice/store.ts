@@ -113,16 +113,18 @@ export class VoiceStore {
   async createSession(options: {
     conversationId: VoiceConversationId;
     listsInstanceId: string;
-  }): Promise<VoiceSessionRecord> {
+  }): Promise<{ session: VoiceSessionRecord; replacedSessionId: VoiceSessionId | undefined }> {
     await this.init();
     const conversation = this.data.conversations.find((c) => c.id === options.conversationId);
     if (!conversation) {
       throw new Error('Conversation not found');
     }
     // Single active session per conversation.
+    let replacedSessionId: VoiceSessionId | undefined;
     if (conversation.activeSessionId) {
       const prior = this.data.sessions.find((s) => s.id === conversation.activeSessionId);
       if (prior && prior.state !== 'closed' && prior.state !== 'failed') {
+        replacedSessionId = prior.id;
         prior.state = 'closed';
         prior.updatedAtMs = Date.now();
         prior.lastError = 'replaced_by_new_session';
@@ -148,7 +150,7 @@ export class VoiceStore {
     conversation.updatedAtMs = now;
     this.pushEvent(session, { type: 'session_state', state: 'created' });
     await this.persist();
-    return session;
+    return { session, replacedSessionId };
   }
 
   async getSession(id: VoiceSessionId): Promise<VoiceSessionRecord | null> {
@@ -159,12 +161,16 @@ export class VoiceStore {
   async updateSession(
     id: VoiceSessionId,
     patch: Partial<
-      Pick<VoiceSessionRecord, 'state' | 'muted' | 'providerCallId' | 'lastError' | 'listsInstanceId'>
+      Pick<
+        VoiceSessionRecord,
+        'state' | 'muted' | 'providerCallId' | 'lastError' | 'listsInstanceId'
+      >
     >,
+    options?: { from: readonly VoiceSessionState[]; events: VoiceClientEventInput[] },
   ): Promise<VoiceSessionRecord | null> {
     await this.init();
     const session = this.data.sessions.find((s) => s.id === id);
-    if (!session) {
+    if (!session || (options && !options.from.includes(session.state))) {
       return null;
     }
     if (patch.state !== undefined) {
@@ -183,6 +189,9 @@ export class VoiceStore {
       session.listsInstanceId = patch.listsInstanceId;
     }
     session.updatedAtMs = Date.now();
+    for (const event of options?.events ?? []) {
+      this.pushEvent(session, event);
+    }
     await this.persist();
     return session;
   }

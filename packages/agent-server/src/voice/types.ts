@@ -1,3 +1,5 @@
+import type { VoiceProviderConfig } from './providerConfig';
+
 export type VoiceConversationId = string;
 export type VoiceSessionId = string;
 
@@ -12,7 +14,13 @@ export type VoiceSessionState =
 export interface VoiceJournalEntry {
   id: string;
   atMs: number;
-  kind: 'user_transcript' | 'assistant_transcript' | 'tool_request' | 'tool_result' | 'error' | 'system';
+  kind:
+    | 'user_transcript'
+    | 'assistant_transcript'
+    | 'tool_request'
+    | 'tool_result'
+    | 'error'
+    | 'system';
   text?: string;
   toolName?: string;
   toolCallId?: string;
@@ -45,8 +53,20 @@ export interface VoiceSessionRecord {
 
 export type VoiceClientEvent =
   | { sequence: number; type: 'session_state'; state: VoiceSessionState; message?: string }
-  | { sequence: number; type: 'transcript'; role: 'user' | 'assistant'; text: string; final: boolean }
-  | { sequence: number; type: 'tool'; name: string; status: 'started' | 'completed' | 'failed'; detail?: string }
+  | {
+      sequence: number;
+      type: 'transcript';
+      role: 'user' | 'assistant';
+      text: string;
+      final: boolean;
+    }
+  | {
+      sequence: number;
+      type: 'tool';
+      name: string;
+      status: 'started' | 'completed' | 'failed';
+      detail?: string;
+    }
   | { sequence: number; type: 'error'; code: string; message: string }
   | { sequence: number; type: 'closed'; reason: string };
 
@@ -60,6 +80,7 @@ export type VoiceClientEventInput = VoiceClientEvent extends infer Event
 export interface VoiceCapabilities {
   agentRealtime: {
     status: 'ready' | 'not-configured' | 'disabled';
+    provider: VoiceProviderConfig['provider'];
     model: string;
     voice: string;
   };
