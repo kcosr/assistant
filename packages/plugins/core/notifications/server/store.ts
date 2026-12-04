@@ -159,10 +159,10 @@ export class NotificationsStore {
     this.loaded = true;
   }
 
-  private async save(): Promise<void> {
+  private async save(data: StoreData = this.data): Promise<void> {
     const temporaryPath = `${this.dataPath}.tmp-${crypto.randomUUID()}`;
     try {
-      await writeFile(temporaryPath, JSON.stringify(this.data, null, 2), 'utf-8');
+      await writeFile(temporaryPath, JSON.stringify(data, null, 2), 'utf-8');
       await rename(temporaryPath, this.dataPath);
     } catch (error) {
       await unlink(temporaryPath).catch(() => undefined);
@@ -228,6 +228,22 @@ export class NotificationsStore {
         return null;
       }
       return this.insertRecord(input, source, idempotencyKey);
+    });
+  }
+
+  async acknowledgeDelivery(idempotencyKey: string): Promise<void> {
+    return this.exclusive(async () => {
+      await this.ensureLoaded();
+      const deliveryKeys = this.data.deliveryKeys;
+      if (!deliveryKeys?.includes(idempotencyKey)) {
+        return;
+      }
+      const next = {
+        ...this.data,
+        deliveryKeys: deliveryKeys.filter((key) => key !== idempotencyKey),
+      };
+      await this.save(next);
+      this.data = next;
     });
   }
 

@@ -7,6 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionHub } from '../../../../agent-server/src/sessionHub';
 import type { ToolContext } from '../../../../agent-server/src/tools';
+import {
+  initializeNotificationsService,
+  shutdownNotificationsService,
+} from '../../../core/notifications/server/service';
 import manifestJson from '../manifest.json';
 import { createPlugin } from './index';
 import type { FocusListItem, ListDefinition, ListItem, PinnedListItem } from './types';
@@ -35,11 +39,14 @@ describe('list reminders', () => {
 
   beforeEach(async () => {
     dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'list-reminders-test-'));
+    initializeNotificationsService(path.join(dataDir, 'notifications'));
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(initialTime));
   });
 
   afterEach(async () => {
+    shutdownNotificationsService();
+    vi.restoreAllMocks();
     vi.useRealTimers();
     await fs.rm(dataDir, { recursive: true, force: true });
   });
@@ -69,7 +76,10 @@ describe('list reminders', () => {
 
     await operations.update({ id: list.id, name: 'Review' }, ctx);
     await operations.update({ id: list.id, reminder_at: reminderTime }, ctx);
-    expect(await listReminders.list()).toEqual([{ ...first, id: originalId }]);
+    expect(await listReminders.list()).toEqual({
+      reminders: [{ ...first, id: originalId }],
+      retryNeeded: false,
+    });
     expect(listener).toHaveBeenCalledTimes(3);
 
     for (const reminder_at of [
@@ -94,7 +104,7 @@ describe('list reminders', () => {
 
     unsubscribe();
     await operations.update({ id: list.id, reminder_at: null }, ctx);
-    expect(await listReminders.list()).toEqual([]);
+    expect((await listReminders.list()).reminders).toEqual([]);
     expect(listener).toHaveBeenCalledTimes(4);
   });
 
@@ -125,15 +135,15 @@ describe('list reminders', () => {
     await expect(
       operations['item-update']({ id: task.id, listId: 'review', reminder_at: laterTime }, ctx),
     ).rejects.toMatchObject({ code: 'invalid_arguments' });
-    expect(await listReminders.list()).toEqual([]);
+    expect((await listReminders.list()).reminders).toEqual([]);
 
     await operations['item-update'](
       { id: task.id, listId: 'review', completed: false, reminder_at: laterTime },
       ctx,
     );
-    expect(await listReminders.list()).toHaveLength(1);
+    expect((await listReminders.list()).reminders).toHaveLength(1);
     await operations['item-remove']({ id: task.id, listId: 'review' }, ctx);
-    expect(await listReminders.list()).toEqual([]);
+    expect((await listReminders.list()).reminders).toEqual([]);
   });
 
   it('rechecks due reminders, using current names and destinations after a restart', async () => {
@@ -159,17 +169,25 @@ describe('list reminders', () => {
 
     vi.setSystemTime(new Date(laterTime));
     const restarted = await initialize();
-    expect(await restarted.listReminders.list()).toEqual([list.reminder, task.reminder]);
+    expect((await restarted.listReminders.list()).reminders).toEqual([
+      list.reminder,
+      task.reminder,
+    ]);
     const broadcastToAll = vi.fn();
     const sessionHub = { broadcastToAll } as unknown as SessionHub;
     const publish = vi.fn().mockRejectedValueOnce(new Error('Could not publish'));
     await expect(
       restarted.listReminders.deliver({ id: task.reminder.id, sessionHub, publish }),
     ).rejects.toThrow('Could not publish');
-    expect(await restarted.listReminders.list()).toEqual([list.reminder, task.reminder]);
+    expect((await restarted.listReminders.list()).reminders).toEqual([
+      list.reminder,
+      task.reminder,
+    ]);
     expect(broadcastToAll).not.toHaveBeenCalled();
 
-    await restarted.listReminders.deliver({ id: task.reminder.id, sessionHub, publish });
+    await expect(
+      restarted.listReminders.deliver({ id: task.reminder.id, sessionHub, publish }),
+    ).resolves.toBe(true);
     expect(publish).toHaveBeenLastCalledWith({
       title: 'Pay rent',
       target: { type: 'list_item', instanceId: 'personal', listId: list.id, itemId: task.id },
@@ -189,14 +207,21 @@ describe('list reminders', () => {
         ctx,
       ),
     ).resolves.not.toHaveProperty('reminder');
-    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    await expect(
+      restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish }),
+    ).resolves.toBe(true);
     expect(publish).toHaveBeenLastCalledWith({
       title: 'Bills',
       target: { type: 'list', instanceId: 'personal', listId: list.id },
     });
-    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    await expect(
+      restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish }),
+    ).resolves.toBe(false);
     expect(publish).toHaveBeenCalledTimes(3);
-    expect(await (await initialize()).listReminders.list()).toEqual([]);
+    expect(await (await initialize()).listReminders.list()).toEqual({
+      reminders: [],
+      retryNeeded: false,
+    });
   });
 
   it('does not deliver an occurrence after a queued reschedule', async () => {
@@ -213,7 +238,9 @@ describe('list reminders', () => {
     const deliver = listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
     await Promise.all([reschedule, deliver]);
     expect(publish).not.toHaveBeenCalled();
-    expect(await listReminders.list()).toEqual([{ id: expect.any(String), runAt: laterTime }]);
+    expect((await listReminders.list()).reminders).toEqual([
+      { id: expect.any(String), runAt: laterTime },
+    ]);
   });
 
   it('consumes duplicate occurrences after an interrupted list move', async () => {
@@ -231,12 +258,97 @@ describe('list reminders', () => {
 
     vi.setSystemTime(new Date(reminderTime));
     const restarted = await initialize();
-    expect(await restarted.listReminders.list()).toEqual([list.reminder]);
+    expect(await restarted.listReminders.list()).toEqual({
+      reminders: [list.reminder],
+      retryNeeded: false,
+    });
     const publish = vi.fn();
     const sessionHub = { broadcastToAll: vi.fn() } as unknown as SessionHub;
-    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    await expect(
+      restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish }),
+    ).resolves.toBe(true);
     expect(publish).toHaveBeenCalledTimes(1);
-    expect(await (await initialize()).listReminders.list()).toEqual([]);
+    expect((await (await initialize()).listReminders.list()).reminders).toEqual([]);
+  });
+
+  it.each(['{broken', '{}'])('delivers healthy reminders while a profile contains %s', async (invalid) => {
+    const { operations } = await initialize();
+    const ctx = createTestContext();
+    const list = (await operations.create(
+      { instance_id: 'work', name: 'Inbox', reminder_at: reminderTime },
+      ctx,
+    )) as ListDefinition & { reminder: NonNullable<ListDefinition['reminder']> };
+    const personalDir = path.join(dataDir, 'personal');
+    const personalFile = path.join(personalDir, 'lists.json');
+    const movedSnapshot = await fs.readFile(path.join(dataDir, 'work', 'lists.json'), 'utf-8');
+    await fs.mkdir(personalDir, { recursive: true });
+    await fs.writeFile(personalFile, invalid, 'utf-8');
+
+    vi.setSystemTime(new Date(reminderTime));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const { listReminders } = await initialize();
+    expect(await listReminders.list()).toEqual({
+      reminders: [list.reminder],
+      retryNeeded: true,
+    });
+
+    const publish = vi.fn();
+    const sessionHub = { broadcastToAll: vi.fn() } as unknown as SessionHub;
+    const deliver = () => listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    await expect(deliver()).resolves.toBe(false);
+    expect(publish).toHaveBeenLastCalledWith({
+      title: 'Inbox',
+      target: { type: 'list', instanceId: 'work', listId: list.id },
+    });
+    expect(await listReminders.list()).toEqual({ reminders: [], retryNeeded: true });
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    await fs.writeFile(personalFile, movedSnapshot, 'utf-8');
+    expect(await listReminders.list()).toEqual({
+      reminders: [list.reminder],
+      retryNeeded: false,
+    });
+    await expect(deliver()).resolves.toBe(true);
+    expect(publish).toHaveBeenLastCalledWith({
+      title: 'Inbox',
+      target: { type: 'list', instanceId: 'personal', listId: list.id },
+    });
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(await listReminders.list()).toEqual({ reminders: [], retryNeeded: false });
+  });
+
+  it('allows clearing but blocks setting reminders while notifications are disabled', async () => {
+    const { operations, listReminders } = await initialize();
+    const ctx = createTestContext();
+    const list = (await operations.create(
+      { name: 'Inbox', reminder_at: reminderTime },
+      ctx,
+    )) as ListDefinition;
+    const task = (await operations['item-add'](
+      { listId: list.id, title: 'Check inbox', reminder_at: reminderTime },
+      ctx,
+    )) as ListItem;
+    shutdownNotificationsService();
+
+    const reminder_at = laterTime;
+    const setReminders = [
+      () => operations.create({ name: 'Another list', reminder_at }, ctx),
+      () => operations.update({ id: list.id, reminder_at }, ctx),
+      () => operations['item-add']({ listId: list.id, title: 'New task', reminder_at }, ctx),
+      () => operations['item-update']({ id: task.id, listId: list.id, reminder_at }, ctx),
+    ];
+    for (const setReminder of setReminders) {
+      await expect(setReminder()).rejects.toMatchObject({
+        code: 'invalid_arguments',
+        message: expect.stringContaining('notifications plugin must be enabled'),
+      });
+    }
+    expect((await listReminders.list()).reminders).toHaveLength(2);
+
+    await operations.update({ id: list.id, reminder_at: null }, ctx);
+    await operations['item-update']({ id: task.id, listId: list.id, reminder_at: null }, ctx);
+    expect((await listReminders.list()).reminders).toEqual([]);
   });
 });
 

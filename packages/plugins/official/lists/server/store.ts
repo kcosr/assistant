@@ -63,6 +63,7 @@ export class ListsStore {
   private ensureLoaded(): Promise<void> {
     this.loading ??= this.load().catch((error: unknown) => {
       this.loading = undefined;
+      this.data = { lists: [], items: [] };
       throw error;
     });
     return this.loading;
@@ -72,29 +73,30 @@ export class ListsStore {
     try {
       const content = await readFile(this.filePath, 'utf-8');
       const parsed = JSON.parse(content) as ListsData;
-      if (parsed && Array.isArray(parsed.lists) && Array.isArray(parsed.items)) {
-        this.data = parsed;
-        // Normalize tags on load so existing data gets consistent casing and structure.
-        this.data.lists.forEach((list) => {
-          list.tags = this.normalizeTags(list.tags);
-          list.defaultTags = this.normalizeTags(list.defaultTags);
-          this.normalizeSavedQueries(list);
-          this.normalizeStoredReminder(list);
-        });
-        this.data.items.forEach((item) => {
-          item.tags = this.normalizeTags(item.tags);
-          this.normalizeStoredReminder(item);
-          if (typeof item.updatedAt !== 'string' || !item.updatedAt.trim()) {
-            item.updatedAt = item.addedAt ?? new Date().toISOString();
-          }
-          if (item.touchedAt !== undefined) {
-            if (typeof item.touchedAt !== 'string' || !item.touchedAt.trim()) {
-              delete item.touchedAt;
-            }
-          }
-        });
-        this.normalizeFocusEntries(parsed.focusEntries);
+      if (!parsed || !Array.isArray(parsed.lists) || !Array.isArray(parsed.items)) {
+        throw new Error('Invalid lists data file. Expected lists and items arrays.');
       }
+      this.data = parsed;
+      // Normalize tags on load so existing data gets consistent casing and structure.
+      this.data.lists.forEach((list) => {
+        list.tags = this.normalizeTags(list.tags);
+        list.defaultTags = this.normalizeTags(list.defaultTags);
+        this.normalizeSavedQueries(list);
+        this.normalizeStoredReminder(list);
+      });
+      this.data.items.forEach((item) => {
+        item.tags = this.normalizeTags(item.tags);
+        this.normalizeStoredReminder(item);
+        if (typeof item.updatedAt !== 'string' || !item.updatedAt.trim()) {
+          item.updatedAt = item.addedAt ?? new Date().toISOString();
+        }
+        if (item.touchedAt !== undefined) {
+          if (typeof item.touchedAt !== 'string' || !item.touchedAt.trim()) {
+            delete item.touchedAt;
+          }
+        }
+      });
+      this.normalizeFocusEntries(parsed.focusEntries);
     } catch (err) {
       const error = err as NodeJS.ErrnoException;
       if (error.code !== 'ENOENT') {

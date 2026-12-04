@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, rm, readFile, rmdir } from 'node:fs/promises';
+import { mkdir, rename, rm, readFile, rmdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -35,6 +35,31 @@ describe('NotificationsStore', () => {
     expect(await store.insertOnceWithRevision(input, 'system', 'occurrence-1')).toMatchObject({
       value: input,
       revision: 1,
+    });
+  });
+
+  it('retains the delivery key until acknowledging it succeeds durably', async () => {
+    const input = { title: 'Reminder', body: 'Send the report' };
+    await store.insertOnceWithRevision(input, 'system', 'occurrence-1');
+    const previousSnapshot = await store.snapshot();
+    const storePath = path.join(tempDir, 'notifications.json');
+    const savedPath = path.join(tempDir, 'previous-notifications.json');
+    await rename(storePath, savedPath);
+    await mkdir(storePath);
+
+    await expect(store.acknowledgeDelivery('occurrence-1')).rejects.toThrow();
+    expect(await store.insertOnceWithRevision(input, 'system', 'occurrence-1')).toBeNull();
+    expect(await store.snapshot()).toEqual(previousSnapshot);
+
+    await rmdir(storePath);
+    await rename(savedPath, storePath);
+    await store.acknowledgeDelivery('occurrence-1');
+    await store.acknowledgeDelivery('occurrence-1');
+    expect(await store.snapshot()).toEqual(previousSnapshot);
+
+    const reloaded = new NotificationsStore(tempDir);
+    expect(await reloaded.insertOnceWithRevision(input, 'system', 'occurrence-1')).toMatchObject({
+      value: input,
     });
   });
 

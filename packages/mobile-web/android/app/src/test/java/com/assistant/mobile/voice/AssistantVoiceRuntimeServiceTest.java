@@ -72,6 +72,25 @@ public final class AssistantVoiceRuntimeServiceTest {
 
     @Test
     @Config(sdk = Build.VERSION_CODES.N)
+    public void reopeningFromRecentsDoesNotReplayNotificationLinks() {
+        AssistantVoicePlugin plugin = new AssistantVoicePlugin();
+        String targetExtra = AssistantVoiceRuntimeService.EXTRA_OPEN_NOTIFICATION_TARGET;
+        Intent reminderLaunch = new Intent()
+            .addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+            .putExtra(targetExtra, "{\"type\":\"list\",\"instanceId\":\"work\",\"listId\":\"today\"}");
+        plugin.handleOnNewIntent(reminderLaunch);
+        assertTrue(reminderLaunch.hasExtra(targetExtra));
+
+        String sessionExtra = AssistantVoiceRuntimeService.EXTRA_OPEN_SESSION_ID;
+        Intent sessionLaunch = new Intent()
+            .addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+            .putExtra(sessionExtra, "session-1");
+        plugin.handleOnNewIntent(sessionLaunch);
+        assertTrue(sessionLaunch.hasExtra(sessionExtra));
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.N)
     public void speechErrorsExplainRecoveryWithoutExposingProviderDetails() {
         assertTrue(AssistantVoiceRuntimeService.describeSpeechFailure("speech_authentication_failed").contains("token"));
         assertTrue(AssistantVoiceRuntimeService.describeSpeechFailure("recognition_disconnected").contains("connection"));

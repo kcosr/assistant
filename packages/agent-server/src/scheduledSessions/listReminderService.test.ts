@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ListReminder, NotificationTarget } from '@assistant/shared';
 import type { SessionHub } from '../sessionHub';
+import { acknowledgeNotificationDelivery } from '../../../plugins/core/notifications/server/service';
 import { ListReminderService, type ListReminderSource } from './listReminderService';
 import { publishReminderNotification } from './reminderNotification';
 import { REMINDER_RETRY_BASE_MS } from './reminderTimers';
 
 vi.mock('./reminderNotification', () => ({ publishReminderNotification: vi.fn() }));
+vi.mock('../../../plugins/core/notifications/server/service', () => ({
+  acknowledgeNotificationDelivery: vi.fn(async () => {}),
+}));
 
 const taskTarget = {
   type: 'list_item',
@@ -19,16 +23,20 @@ const listTarget = {
   listId: 'daily',
 } satisfies NotificationTarget;
 
-function createService() {
+function createService(clearedEveryCopy = true) {
   const pending = new Map<string, ListReminder & { target: NotificationTarget; title: string }>();
   let onChange: (() => void) | undefined;
-  const list = vi.fn(async () => [...pending.values()].map(({ id, runAt }) => ({ id, runAt })));
+  const list = vi.fn<ListReminderSource['list']>(async () => ({
+    reminders: [...pending.values()].map(({ id, runAt }) => ({ id, runAt })),
+    retryNeeded: !clearedEveryCopy,
+  }));
   const deliver = vi.fn<ListReminderSource['deliver']>(async ({ id, publish }) => {
     const current = pending.get(id);
-    if (!current || Date.parse(current.runAt) > Date.now()) return;
+    if (!current || Date.parse(current.runAt) > Date.now()) return false;
     await publish({ target: current.target, title: current.title });
     pending.delete(id);
     onChange?.();
+    return clearedEveryCopy;
   });
   const source: ListReminderSource = {
     list,
@@ -67,6 +75,7 @@ describe('ListReminderService', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
     vi.mocked(publishReminderNotification).mockReset();
+    vi.mocked(acknowledgeNotificationDelivery).mockClear();
   });
 
   afterEach(() => {
@@ -87,6 +96,7 @@ describe('ListReminderService', () => {
       text: 'Review Daily tasks',
       sessionHub: expect.any(Object),
     });
+    expect(acknowledgeNotificationDelivery).toHaveBeenCalledWith('overdue');
     service.shutdown();
   });
 
@@ -140,6 +150,28 @@ describe('ListReminderService', () => {
     expect(publishReminderNotification).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(2);
     expect(publishReminderNotification).toHaveBeenCalledTimes(1);
+    service.shutdown();
+  });
+
+  it('rescans incomplete list data and schedules a recovered overdue reminder', async () => {
+    const { service, list, set } = createService();
+    set('recover', -60_000);
+    list.mockResolvedValueOnce({ reminders: [], retryNeeded: true });
+    await service.initialize();
+    await vi.advanceTimersByTimeAsync(REMINDER_RETRY_BASE_MS - 1);
+    expect(publishReminderNotification).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(publishReminderNotification).toHaveBeenCalledTimes(1);
+    service.shutdown();
+  });
+
+  it('retains the receipt if the source could not confirm all copies were cleared', async () => {
+    const { service, set } = createService(false);
+    set('partial', -60_000);
+    await service.initialize();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(publishReminderNotification).toHaveBeenCalledTimes(1);
+    expect(acknowledgeNotificationDelivery).not.toHaveBeenCalled();
     service.shutdown();
   });
 

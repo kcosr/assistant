@@ -1,17 +1,18 @@
 import type { ListReminder, NotificationTarget } from '@assistant/shared';
 import type { SessionHub } from '../sessionHub';
+import { acknowledgeNotificationDelivery } from '../../../plugins/core/notifications/server/service';
 import { publishReminderNotification } from './reminderNotification';
 import { REMINDER_RETRY_BASE_MS, ReminderTimers } from './reminderTimers';
 
 export interface ListReminderSource {
-  list(): Promise<ListReminder[]>;
+  list(): Promise<{ reminders: ListReminder[]; retryNeeded: boolean }>;
   subscribe(onChange: () => void): () => void;
-  /** Recheck the occurrence, publish it, and clear it after successful delivery. */
+  /** Publish and clear the occurrence. Return true when all copies were cleared. */
   deliver(options: {
     id: string;
     sessionHub: SessionHub;
     publish: (delivery: { target: NotificationTarget; title: string }) => Promise<void>;
-  }): Promise<void>;
+  }): Promise<boolean>;
 }
 
 export class ListReminderService {
@@ -57,20 +58,28 @@ export class ListReminderService {
     while (this.unsubscribe && this.refreshNeeded) {
       this.refreshNeeded = false;
       try {
-        const reminders = await this.source.list();
+        const { reminders, retryNeeded } = await this.source.list();
         if (!this.unsubscribe) return;
-        clearTimeout(this.refreshRetry);
-        this.refreshRetry = undefined;
         this.reconcile(reminders);
+        if (retryNeeded) {
+          this.scheduleRefreshRetry();
+        } else {
+          clearTimeout(this.refreshRetry);
+          this.refreshRetry = undefined;
+        }
       } catch (error) {
         if (!this.unsubscribe) return;
         console.error('[list-reminders] Could not load pending reminders', error);
-        this.refreshRetry ??= setTimeout(() => {
-          this.refreshRetry = undefined;
-          void this.refresh();
-        }, REMINDER_RETRY_BASE_MS);
+        this.scheduleRefreshRetry();
       }
     }
+  }
+
+  private scheduleRefreshRetry(): void {
+    this.refreshRetry ??= setTimeout(() => {
+      this.refreshRetry = undefined;
+      void this.refresh();
+    }, REMINDER_RETRY_BASE_MS);
   }
 
   private reconcile(reminders: ListReminder[]): void {
@@ -91,7 +100,7 @@ export class ListReminderService {
   private async deliver(id: string): Promise<void> {
     if (!this.unsubscribe || !this.scheduled.has(id)) return;
     try {
-      await this.source.deliver({
+      const cleared = await this.source.deliver({
         id,
         sessionHub: this.sessionHub,
         publish: async ({ target, title }) => {
@@ -106,6 +115,11 @@ export class ListReminderService {
       });
       this.timers.cancel(id);
       this.scheduled.delete(id);
+      if (cleared) {
+        await acknowledgeNotificationDelivery(id).catch((error: unknown) => {
+          console.warn(`[list-reminders] Could not remove delivery receipt ${id}`, error);
+        });
+      }
       await this.refresh();
     } catch (error) {
       console.error(`[list-reminders] Could not deliver reminder ${id}`, error);

@@ -845,7 +845,10 @@ public final class AssistantVoicePlugin extends Plugin {
     }
 
     private void openNotificationFromIntent(Intent intent) {
-        if (intent == null) {
+        if (
+            intent == null
+                || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        ) {
             return;
         }
         String target = intent.getStringExtra(

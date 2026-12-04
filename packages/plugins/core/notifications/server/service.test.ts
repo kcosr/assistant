@@ -109,6 +109,9 @@ describe('notifications service', () => {
       expect((await service.getNotificationsStore().list()).notifications).toMatchObject([
         { target, sourceEventId: 'occurrence-2' },
       ]);
+      const previousSnapshot = await service.getNotificationsStore().snapshot();
+      await service.acknowledgeNotificationDelivery('occurrence-2');
+      expect(await service.getNotificationsStore().snapshot()).toEqual(previousSnapshot);
       expect(broadcastToAll).toHaveBeenCalledTimes(2);
     } finally {
       service.shutdownNotificationsService();

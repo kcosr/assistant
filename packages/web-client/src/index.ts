@@ -4658,6 +4658,7 @@ async function main(): Promise<void> {
     panelType: string,
     payload: unknown,
     action: Exclude<LaunchAction, { type: 'move-to-list' }>,
+    options?: { reuseWorkspacePanel?: boolean },
   ): boolean {
     if (!panelWorkspace) {
       return false;
@@ -4667,10 +4668,14 @@ async function main(): Promise<void> {
     if (action.type === 'modal') {
       panelId = panelWorkspace.openModalPanel(panelType, { focus: true });
     } else if (action.type === 'workspace') {
-      panelId = panelWorkspace.openPanel(panelType, {
-        focus: true,
-        placement: { region: 'right' },
-      });
+      if (options?.reuseWorkspacePanel && panelWorkspace.focusLastPanelOfType(panelType)) {
+        panelId = panelWorkspace.getActivePanelId();
+      } else {
+        panelId = panelWorkspace.openPanel(panelType, {
+          focus: true,
+          placement: { region: 'right' },
+        });
+      }
     } else if (action.type === 'pin') {
       panelId = panelWorkspace.openPanel(panelType, {
         focus: true,
@@ -4732,6 +4737,7 @@ async function main(): Promise<void> {
         ...(target.type === 'list_item' ? { itemId: target.itemId } : {}),
       },
       { type: 'workspace' },
+      { reuseWorkspacePanel: true },
     );
   }
 

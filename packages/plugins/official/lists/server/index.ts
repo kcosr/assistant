@@ -18,6 +18,7 @@ import {
   resolvePluginInstances,
   type PluginInstanceDefinition,
 } from '../../../../agent-server/src/plugins/instances';
+import { isNotificationsServiceInitialized } from '../../../core/notifications/server/service';
 import { ListsStore } from './store';
 import type { ListCustomFieldDefinition, ListDefinition, ListItem } from './types';
 
@@ -56,7 +57,17 @@ function parseOptionalString(value: unknown, field: string): string | undefined 
 }
 
 function parseReminderAt(value: unknown): string | null | undefined {
-  return value === null ? null : parseOptionalString(value, 'reminder_at');
+  if (value === null) {
+    return null;
+  }
+  const reminderAt = parseOptionalString(value, 'reminder_at');
+  if (reminderAt !== undefined && !isNotificationsServiceInitialized()) {
+    throw new ToolError(
+      'invalid_arguments',
+      'The notifications plugin must be enabled before setting reminders',
+    );
+  }
+  return reminderAt;
 }
 
 function parseOptionalBoolean(value: unknown, field: string): boolean | undefined {
@@ -233,6 +244,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
   let instanceById = new Map<string, PluginInstanceDefinition>();
   const stores = new Map<string, ListsStore>();
   const reminderListeners = new Set<() => void>();
+  const unreadableReminderInstances = new Set<string>();
   let operationQueue: Promise<unknown> = Promise.resolve();
   let saved = false;
 
@@ -328,26 +340,35 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
   };
 
   const reminderEntries = async () => {
+    let retryNeeded = false;
     const byInstance = await Promise.all(
       instances.map(async ({ id: instanceId }) => {
-        const store = await getStore(instanceId);
-        return (await store.getReminderEntries()).map((entry) => ({
-          instanceId,
-          store,
-          entry,
-        }));
+        try {
+          const store = await getStore(instanceId);
+          const entries = await store.getReminderEntries();
+          if (unreadableReminderInstances.delete(instanceId)) {
+            console.info(`[lists] Reminder data is readable again for instance "${instanceId}"`);
+          }
+          return entries.map((entry) => ({ instanceId, store, entry }));
+        } catch (error) {
+          retryNeeded = true;
+          if (!unreadableReminderInstances.has(instanceId)) {
+            unreadableReminderInstances.add(instanceId);
+            console.warn(`[lists] Could not read reminder data for instance "${instanceId}"`, error);
+          }
+          return [];
+        }
       }),
     );
-    return byInstance.flat();
+    return { entries: byInstance.flat(), retryNeeded };
   };
 
   const listReminders: ListReminderSource = {
     list: () =>
       withListsState(async () => {
-        const entries = await reminderEntries();
-        return Array.from(
-          new Map(entries.map(({ entry }) => [entry.reminder.id, entry.reminder])).values(),
-        );
+        const { entries, retryNeeded } = await reminderEntries();
+        const byId = new Map(entries.map(({ entry }) => [entry.reminder.id, entry.reminder]));
+        return { reminders: Array.from(byId.values()), retryNeeded };
       }),
     subscribe(onChange) {
       reminderListeners.add(onChange);
@@ -357,10 +378,11 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
     },
     deliver: ({ id, sessionHub, publish }) =>
       withListsState(async () => {
-        const matches = (await reminderEntries()).filter(({ entry }) => entry.reminder.id === id);
+        const { entries, retryNeeded } = await reminderEntries();
+        const matches = entries.filter(({ entry }) => entry.reminder.id === id);
         const due = matches.find(({ entry }) => Date.parse(entry.reminder.runAt) <= Date.now());
         if (!due) {
-          return;
+          return false;
         }
         const { instanceId, entry } = due;
         if (entry.type === 'list') {
@@ -412,6 +434,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
             broadcastFocusUpdate({ sessionHub }, affectedInstanceId);
           }
         }
+        return !retryNeeded;
       }),
   };
 
@@ -1805,6 +1828,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
     shutdown: () =>
       withListsState(async () => {
         reminderListeners.clear();
+        unreadableReminderInstances.clear();
         stores.clear();
         instances = [];
         instanceById.clear();
