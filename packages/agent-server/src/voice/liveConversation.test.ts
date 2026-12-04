@@ -135,16 +135,59 @@ describe('LiveConversation', () => {
     await call.close();
   });
 
-  it('accepts a fresh request when Live acknowledges it before delegating', async () => {
+  it('accepts a fresh request when Live acknowledges it after delegating', async () => {
     const { call, onDelegation } = createCall();
     call.handleEvent(transcript('user', 'Check the list.', 100, 800));
+    call.handleEvent(delegation('lookup', 900));
     call.handleEvent(transcript('assistant', 'I’ll check.', 1_000, 1_500));
-    call.handleEvent(delegation('lookup', 1_580));
     await vi.advanceTimersByTimeAsync(600);
 
     expect(onDelegation).toHaveBeenCalledWith(
       'Current user request:\nCheck the list.',
       expect.any(AbortSignal),
+    );
+    await call.close();
+  });
+
+  it('waits for the late reply to a clarifying question immediately before delegation', async () => {
+    const { call, onDelegation } = createCall();
+    call.handleEvent(transcript('user', 'Delete my groceries list.', 0, 1_000));
+    call.handleEvent(transcript('assistant', 'Weekly or monthly?', 1_100, 1_600));
+    call.handleEvent(delegation('clarified', 2_000));
+    await vi.advanceTimersByTimeAsync(700);
+    expect(onDelegation).not.toHaveBeenCalled();
+
+    call.handleEvent(transcript('user', 'Monthly.', 1_650, 1_950));
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(onDelegation).toHaveBeenCalledTimes(1);
+    expect(onDelegation).toHaveBeenCalledWith(
+      [
+        'Earlier conversation context:',
+        'User: Delete my groceries list.',
+        'Assistant: Weekly or monthly?',
+        '',
+        'Current user request:',
+        'Monthly.',
+      ].join('\n'),
+      expect.any(AbortSignal),
+    );
+    await call.close();
+  });
+
+  it('asks the caller to repeat when a clarification never arrives', async () => {
+    const { call, send, onDelegation } = createCall();
+    call.handleEvent(transcript('user', 'Check my groceries list.', 0, 1_000));
+    call.handleEvent(transcript('assistant', 'Weekly or monthly?', 1_100, 1_600));
+    call.handleEvent(delegation('unclarified', 2_000));
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(onDelegation).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        delegation_id: 'unclarified',
+        content: 'I did not catch the request. Could you repeat it?',
+      }),
     );
     await call.close();
   });

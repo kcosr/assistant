@@ -733,7 +733,7 @@ function buildLiveVoiceInstructions(hasTools: boolean, canEndInteraction: boolea
   return [
     'You are the Assistant voice interface. Speak concisely and naturally.',
     hasTools
-      ? 'Delegate when the user asks to look up information from Assistant, use a tool, or perform an action. Let the backend check and execute the request. Confirm an action only after the backend reports it succeeded.'
+      ? 'Delegate when the user asks to look up information from Assistant, use a tool, or perform an action. Delegate before giving a spoken acknowledgment. Let the backend check and execute the request. Confirm an action only after the backend reports it succeeded.'
       : 'This session has no connected tools. Answer conversationally and explain this if the user asks you to perform an action.',
     ...(canEndInteraction
       ? [

@@ -4,7 +4,6 @@ const TRANSCRIPT_PAUSE_MS = 1_000;
 const DELEGATION_SETTLE_MS = 500;
 const TRANSCRIPT_WAIT_MS = 2_000;
 const MAX_DELEGATION_SPEECH_LAG_MS = 1_500;
-const ACKNOWLEDGMENT_WINDOW_MS = 500;
 const MAX_RECENT_FRAGMENTS = 200;
 const MAX_HISTORY_TURNS = 48;
 const MAX_TRACKED_IDS = 1_024;
@@ -247,15 +246,15 @@ export class LiveConversation {
       .at(-1);
     // A delegation carries no task description. Dispatch only if it has fresh, unclaimed speech.
     if (!last || offsetMs - last.endMs > MAX_DELEGATION_SPEECH_LAG_MS) return undefined;
-    // Live may speak a brief acknowledgment immediately before it delegates.
-    const alreadyAnswered = turns.some(
+    // Intervening speech may be a clarifying question with a user reply still in transit.
+    const assistantTookTurn = turns.some(
       (turn) =>
         turn.role === 'assistant' &&
         turn.text.trim() &&
         turn.startMs >= last.endMs &&
-        turn.endMs < offsetMs - ACKNOWLEDGMENT_WINDOW_MS,
+        turn.startMs <= offsetMs,
     );
-    if (alreadyAnswered) return undefined;
+    if (assistantTookTurn) return undefined;
     const prefixEvicted =
       this.evictedUserThroughMs > this.handledThroughMs &&
       last.startMs - this.evictedUserThroughMs <= TRANSCRIPT_PAUSE_MS;
