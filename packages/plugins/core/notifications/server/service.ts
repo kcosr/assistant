@@ -247,8 +247,12 @@ export async function createNotificationRecord(
   return { notification, event: 'created', revision };
 }
 
-export async function acknowledgeNotificationDelivery(idempotencyKey: string): Promise<void> {
-  await requireStore().acknowledgeDelivery(idempotencyKey.trim());
+export async function getNotificationDeliveryKeys(prefix: string): Promise<string[]> {
+  return requireStore().getDeliveryKeys(prefix);
+}
+
+export async function acknowledgeNotificationDeliveries(keys: string[]): Promise<void> {
+  await requireStore().acknowledgeDeliveries(keys);
 }
 
 export async function clearSessionAttentionForReply(options: {

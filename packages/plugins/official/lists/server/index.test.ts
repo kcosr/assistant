@@ -185,9 +185,7 @@ describe('list reminders', () => {
     ]);
     expect(broadcastToAll).not.toHaveBeenCalled();
 
-    await expect(
-      restarted.listReminders.deliver({ id: task.reminder.id, sessionHub, publish }),
-    ).resolves.toBe(true);
+    await restarted.listReminders.deliver({ id: task.reminder.id, sessionHub, publish });
     expect(publish).toHaveBeenLastCalledWith({
       title: 'Pay rent',
       target: { type: 'list_item', instanceId: 'personal', listId: list.id, itemId: task.id },
@@ -207,16 +205,12 @@ describe('list reminders', () => {
         ctx,
       ),
     ).resolves.not.toHaveProperty('reminder');
-    await expect(
-      restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish }),
-    ).resolves.toBe(true);
+    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
     expect(publish).toHaveBeenLastCalledWith({
       title: 'Bills',
       target: { type: 'list', instanceId: 'personal', listId: list.id },
     });
-    await expect(
-      restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish }),
-    ).resolves.toBe(false);
+    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
     expect(publish).toHaveBeenCalledTimes(3);
     expect(await (await initialize()).listReminders.list()).toEqual({
       reminders: [],
@@ -264,9 +258,7 @@ describe('list reminders', () => {
     });
     const publish = vi.fn();
     const sessionHub = { broadcastToAll: vi.fn() } as unknown as SessionHub;
-    await expect(
-      restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish }),
-    ).resolves.toBe(true);
+    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
     expect(publish).toHaveBeenCalledTimes(1);
     expect((await (await initialize()).listReminders.list()).reminders).toEqual([]);
   });
@@ -296,7 +288,7 @@ describe('list reminders', () => {
     const publish = vi.fn();
     const sessionHub = { broadcastToAll: vi.fn() } as unknown as SessionHub;
     const deliver = () => listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
-    await expect(deliver()).resolves.toBe(false);
+    await deliver();
     expect(publish).toHaveBeenLastCalledWith({
       title: 'Inbox',
       target: { type: 'list', instanceId: 'work', listId: list.id },
@@ -309,13 +301,16 @@ describe('list reminders', () => {
       reminders: [list.reminder],
       retryNeeded: false,
     });
-    await expect(deliver()).resolves.toBe(true);
+    await deliver();
     expect(publish).toHaveBeenLastCalledWith({
       title: 'Inbox',
       target: { type: 'list', instanceId: 'personal', listId: list.id },
     });
     expect(info).toHaveBeenCalledTimes(1);
-    expect(await listReminders.list()).toEqual({ reminders: [], retryNeeded: false });
+    expect(await (await initialize()).listReminders.list()).toEqual({
+      reminders: [],
+      retryNeeded: false,
+    });
   });
 
   it('allows clearing but blocks setting reminders while notifications are disabled', async () => {

@@ -231,17 +231,26 @@ export class NotificationsStore {
     });
   }
 
-  async acknowledgeDelivery(idempotencyKey: string): Promise<void> {
+  async getDeliveryKeys(prefix: string): Promise<string[]> {
     return this.exclusive(async () => {
       await this.ensureLoaded();
-      const deliveryKeys = this.data.deliveryKeys;
-      if (!deliveryKeys?.includes(idempotencyKey)) {
+      return (this.data.deliveryKeys ?? []).filter((key) => key.startsWith(prefix));
+    });
+  }
+
+  async acknowledgeDeliveries(keys: string[]): Promise<void> {
+    if (keys.length === 0) {
+      return;
+    }
+    const acknowledged = new Set(keys);
+    return this.exclusive(async () => {
+      await this.ensureLoaded();
+      const deliveryKeys = this.data.deliveryKeys ?? [];
+      const remaining = deliveryKeys.filter((key) => !acknowledged.has(key));
+      if (remaining.length === deliveryKeys.length) {
         return;
       }
-      const next = {
-        ...this.data,
-        deliveryKeys: deliveryKeys.filter((key) => key !== idempotencyKey),
-      };
+      const next = { ...this.data, deliveryKeys: remaining };
       await this.save(next);
       this.data = next;
     });

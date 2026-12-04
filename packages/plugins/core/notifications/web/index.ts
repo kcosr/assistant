@@ -719,8 +719,10 @@ function resolveClientSessionLabel(
             const services = host.getContext(
               CORE_PANEL_SERVICES_CONTEXT_KEY,
             ) as PanelCoreServices | null;
-            if (services?.openNotificationTarget?.(n.target)) {
+            if (services?.openNotificationTarget) {
+              // A pinned destination can reuse the same header popover.
               closeTransientPanelIfNeeded();
+              services.openNotificationTarget(n.target);
             }
           } else if (n.sessionId) {
             openSession(n.sessionId);

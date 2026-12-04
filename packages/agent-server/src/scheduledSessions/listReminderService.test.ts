@@ -1,14 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ListReminder, NotificationTarget } from '@assistant/shared';
 import type { SessionHub } from '../sessionHub';
-import { acknowledgeNotificationDelivery } from '../../../plugins/core/notifications/server/service';
+import {
+  acknowledgeNotificationDeliveries,
+  getNotificationDeliveryKeys,
+} from '../../../plugins/core/notifications/server/service';
 import { ListReminderService, type ListReminderSource } from './listReminderService';
 import { publishReminderNotification } from './reminderNotification';
 import { REMINDER_RETRY_BASE_MS } from './reminderTimers';
 
 vi.mock('./reminderNotification', () => ({ publishReminderNotification: vi.fn() }));
 vi.mock('../../../plugins/core/notifications/server/service', () => ({
-  acknowledgeNotificationDelivery: vi.fn(async () => {}),
+  acknowledgeNotificationDeliveries: vi.fn(async () => {}),
+  getNotificationDeliveryKeys: vi.fn(async () => []),
+  isNotificationsServiceInitialized: vi.fn(() => true),
 }));
 
 const taskTarget = {
@@ -23,20 +28,19 @@ const listTarget = {
   listId: 'daily',
 } satisfies NotificationTarget;
 
-function createService(clearedEveryCopy = true) {
+function createService() {
   const pending = new Map<string, ListReminder & { target: NotificationTarget; title: string }>();
   let onChange: (() => void) | undefined;
   const list = vi.fn<ListReminderSource['list']>(async () => ({
     reminders: [...pending.values()].map(({ id, runAt }) => ({ id, runAt })),
-    retryNeeded: !clearedEveryCopy,
+    retryNeeded: false,
   }));
   const deliver = vi.fn<ListReminderSource['deliver']>(async ({ id, publish }) => {
     const current = pending.get(id);
-    if (!current || Date.parse(current.runAt) > Date.now()) return false;
+    if (!current || Date.parse(current.runAt) > Date.now()) return;
     await publish({ target: current.target, title: current.title });
     pending.delete(id);
     onChange?.();
-    return clearedEveryCopy;
   });
   const source: ListReminderSource = {
     list,
@@ -75,7 +79,8 @@ describe('ListReminderService', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
     vi.mocked(publishReminderNotification).mockReset();
-    vi.mocked(acknowledgeNotificationDelivery).mockClear();
+    vi.mocked(getNotificationDeliveryKeys).mockReset().mockResolvedValue([]);
+    vi.mocked(acknowledgeNotificationDeliveries).mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -91,12 +96,11 @@ describe('ListReminderService', () => {
     expect(publishReminderNotification).toHaveBeenCalledTimes(1);
     expect(publishReminderNotification).toHaveBeenCalledWith({
       reminderId: 'overdue',
-      idempotencyKey: 'overdue',
+      idempotencyKey: 'list-reminder:overdue',
       target: listTarget,
       text: 'Review Daily tasks',
       sessionHub: expect.any(Object),
     });
-    expect(acknowledgeNotificationDelivery).toHaveBeenCalledWith('overdue');
     service.shutdown();
   });
 
@@ -136,7 +140,7 @@ describe('ListReminderService', () => {
     expect(deliver).toHaveBeenCalledTimes(2);
     expect(
       vi.mocked(publishReminderNotification).mock.calls.map(([call]) => call.idempotencyKey),
-    ).toEqual(['retry', 'retry']);
+    ).toEqual(['list-reminder:retry', 'list-reminder:retry']);
     service.shutdown();
   });
 
@@ -165,13 +169,42 @@ describe('ListReminderService', () => {
     service.shutdown();
   });
 
-  it('retains the receipt if the source could not confirm all copies were cleared', async () => {
-    const { service, set } = createService(false);
-    set('partial', -60_000);
+  it('captures potential receipts before a complete scan and keeps pending ones', async () => {
+    const { service, list, set } = createService();
+    set('pending', 30_000);
+    vi.mocked(getNotificationDeliveryKeys).mockResolvedValue([
+      'list-reminder:pending',
+      'list-reminder:cleared',
+    ]);
     await service.initialize();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(publishReminderNotification).toHaveBeenCalledTimes(1);
-    expect(acknowledgeNotificationDelivery).not.toHaveBeenCalled();
+    expect(getNotificationDeliveryKeys).toHaveBeenCalledWith('list-reminder:');
+    expect(vi.mocked(getNotificationDeliveryKeys).mock.invocationCallOrder[0]).toBeLessThan(
+      list.mock.invocationCallOrder[0]!,
+    );
+    expect(acknowledgeNotificationDeliveries).toHaveBeenCalledWith(['list-reminder:cleared']);
+    service.shutdown();
+  });
+
+  it('cleans leftover receipts only after an unavailable profile recovers', async () => {
+    const { service, list } = createService();
+    list.mockResolvedValueOnce({ reminders: [], retryNeeded: true });
+    vi.mocked(getNotificationDeliveryKeys).mockResolvedValue(['list-reminder:partial']);
+    await service.initialize();
+    expect(acknowledgeNotificationDeliveries).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(REMINDER_RETRY_BASE_MS);
+    expect(acknowledgeNotificationDeliveries).toHaveBeenCalledWith(['list-reminder:partial']);
+    service.shutdown();
+  });
+
+  it('retries failed receipt cleanup on the next complete scan', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { service } = createService();
+    vi.mocked(getNotificationDeliveryKeys).mockResolvedValue(['list-reminder:cleared']);
+    vi.mocked(acknowledgeNotificationDeliveries).mockRejectedValueOnce(new Error('unavailable'));
+    await service.initialize();
+    expect(acknowledgeNotificationDeliveries).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(REMINDER_RETRY_BASE_MS);
+    expect(acknowledgeNotificationDeliveries).toHaveBeenCalledTimes(2);
     service.shutdown();
   });
 

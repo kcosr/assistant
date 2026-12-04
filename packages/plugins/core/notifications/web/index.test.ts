@@ -629,6 +629,67 @@ describe('notifications panel', () => {
     handle.unmount();
   });
 
+  it.each(['click', 'Enter'] as const)(
+    'keeps the pinned Lists popover open after activating a pinned reminder with %s',
+    (activation) => {
+      const target = { type: 'list', instanceId: 'work', listId: 'today' };
+      const popover = document.createElement('div');
+      const container = document.createElement('div');
+      const listsPanel = document.createElement('div');
+      popover.appendChild(container);
+      document.body.appendChild(popover);
+
+      const openNotificationTarget = vi.fn(() => {
+        popover.replaceChildren(listsPanel);
+        return true;
+      });
+      const dismissOnOutsidePress = (event: MouseEvent): void => {
+        if (event.target instanceof Node && !popover.contains(event.target)) {
+          popover.replaceChildren();
+        }
+      };
+      window.addEventListener('mousedown', dismissOnOutsidePress);
+
+      const host = createHost({
+        getContext: (key) => {
+          if (key === 'core.services') {
+            return { openNotificationTarget };
+          }
+          if (key === 'panel.layout') {
+            return { headerPanels: ['notif-panel-1', 'lists-panel-1'] };
+          }
+          return null;
+        },
+      });
+      const handle = panelFactory!().mount(container, host, {});
+      try {
+        handle.onEvent!({
+          type: 'panel_event',
+          panelId: host.panelId(),
+          panelType: 'notifications',
+          payload: {
+            type: 'notification_update',
+            event: 'snapshot',
+            notifications: [makeNotification({ target, title: 'Reminder' })],
+          },
+        });
+        const item = container.querySelector<HTMLElement>('.notif-item-linkable')!;
+        if (activation === 'click') {
+          item.click();
+        } else {
+          item.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        }
+
+        expect(openNotificationTarget).toHaveBeenCalledWith(target);
+        expect(popover.firstElementChild).toBe(listsPanel);
+      } finally {
+        handle.unmount();
+        window.removeEventListener('mousedown', dismissOnOutsidePress);
+        popover.remove();
+      }
+    },
+  );
+
   it('sends clear when dismiss button is clicked', async () => {
     const module = panelFactory!();
     const host = createHost();

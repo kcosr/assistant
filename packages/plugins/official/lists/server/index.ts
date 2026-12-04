@@ -378,11 +378,11 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
     },
     deliver: ({ id, sessionHub, publish }) =>
       withListsState(async () => {
-        const { entries, retryNeeded } = await reminderEntries();
+        const { entries } = await reminderEntries();
         const matches = entries.filter(({ entry }) => entry.reminder.id === id);
         const due = matches.find(({ entry }) => Date.parse(entry.reminder.runAt) <= Date.now());
         if (!due) {
-          return false;
+          return;
         }
         const { instanceId, entry } = due;
         if (entry.type === 'list') {
@@ -434,7 +434,6 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
             broadcastFocusUpdate({ sessionHub }, affectedInstanceId);
           }
         }
-        return !retryNeeded;
       }),
   };
 

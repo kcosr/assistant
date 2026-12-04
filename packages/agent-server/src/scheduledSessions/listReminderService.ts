@@ -1,18 +1,24 @@
 import type { ListReminder, NotificationTarget } from '@assistant/shared';
 import type { SessionHub } from '../sessionHub';
-import { acknowledgeNotificationDelivery } from '../../../plugins/core/notifications/server/service';
+import {
+  acknowledgeNotificationDeliveries,
+  getNotificationDeliveryKeys,
+  isNotificationsServiceInitialized,
+} from '../../../plugins/core/notifications/server/service';
 import { publishReminderNotification } from './reminderNotification';
 import { REMINDER_RETRY_BASE_MS, ReminderTimers } from './reminderTimers';
+
+const DELIVERY_KEY_PREFIX = 'list-reminder:';
 
 export interface ListReminderSource {
   list(): Promise<{ reminders: ListReminder[]; retryNeeded: boolean }>;
   subscribe(onChange: () => void): () => void;
-  /** Publish and clear the occurrence. Return true when all copies were cleared. */
+  /** Recheck the occurrence, publish it, and clear it after successful delivery. */
   deliver(options: {
     id: string;
     sessionHub: SessionHub;
     publish: (delivery: { target: NotificationTarget; title: string }) => Promise<void>;
-  }): Promise<boolean>;
+  }): Promise<void>;
 }
 
 export class ListReminderService {
@@ -58,20 +64,38 @@ export class ListReminderService {
     while (this.unsubscribe && this.refreshNeeded) {
       this.refreshNeeded = false;
       try {
+        // Capture candidates before reading the list state, so a new publication
+        // after that snapshot cannot be acknowledged early.
+        const deliveryKeys = await this.readDeliveryKeys();
         const { reminders, retryNeeded } = await this.source.list();
         if (!this.unsubscribe) return;
         this.reconcile(reminders);
-        if (retryNeeded) {
+        if (retryNeeded || !deliveryKeys) {
           this.scheduleRefreshRetry();
-        } else {
-          clearTimeout(this.refreshRetry);
-          this.refreshRetry = undefined;
+          continue;
         }
+        if (deliveryKeys.length > 0) {
+          const pendingKeys = new Set(reminders.map(({ id }) => DELIVERY_KEY_PREFIX + id));
+          const clearedKeys = deliveryKeys.filter((key) => !pendingKeys.has(key));
+          if (clearedKeys.length > 0) await acknowledgeNotificationDeliveries(clearedKeys);
+        }
+        clearTimeout(this.refreshRetry);
+        this.refreshRetry = undefined;
       } catch (error) {
         if (!this.unsubscribe) return;
-        console.error('[list-reminders] Could not load pending reminders', error);
+        console.error('[list-reminders] Could not refresh reminder state', error);
         this.scheduleRefreshRetry();
       }
+    }
+  }
+
+  private async readDeliveryKeys(): Promise<string[] | undefined> {
+    if (!isNotificationsServiceInitialized()) return [];
+    try {
+      return await getNotificationDeliveryKeys(DELIVERY_KEY_PREFIX);
+    } catch (error) {
+      console.warn('[list-reminders] Could not read reminder delivery receipts', error);
+      return undefined;
     }
   }
 
@@ -100,13 +124,13 @@ export class ListReminderService {
   private async deliver(id: string): Promise<void> {
     if (!this.unsubscribe || !this.scheduled.has(id)) return;
     try {
-      const cleared = await this.source.deliver({
+      await this.source.deliver({
         id,
         sessionHub: this.sessionHub,
         publish: async ({ target, title }) => {
           await publishReminderNotification({
             reminderId: id,
-            idempotencyKey: id,
+            idempotencyKey: DELIVERY_KEY_PREFIX + id,
             target,
             text: target.type === 'list' ? `Review ${title}` : title,
             sessionHub: this.sessionHub,
@@ -115,11 +139,6 @@ export class ListReminderService {
       });
       this.timers.cancel(id);
       this.scheduled.delete(id);
-      if (cleared) {
-        await acknowledgeNotificationDelivery(id).catch((error: unknown) => {
-          console.warn(`[list-reminders] Could not remove delivery receipt ${id}`, error);
-        });
-      }
       await this.refresh();
     } catch (error) {
       console.error(`[list-reminders] Could not deliver reminder ${id}`, error);
