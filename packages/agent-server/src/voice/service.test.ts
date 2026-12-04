@@ -392,13 +392,40 @@ describe('VoiceService with GPT-Live', () => {
     });
     await service.negotiateOffer({ sessionId: session.id, offerSdp: 'offer' });
     await speakAndDelegate('Please end this call.');
-    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    await vi.waitFor(
+      async () =>
+        expect(await service.events(session.id, 0)).toContainEqual(
+          expect.objectContaining({ type: 'closed', reason: 'agent_end' }),
+        ),
+      { timeout: 3_000 },
+    );
     expect(delegationSignal?.aborted).toBe(true);
+    expect(close).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();
     expect(callTool).not.toHaveBeenCalled();
-    expect(await service.events(session.id, 0)).toContainEqual(
-      expect.objectContaining({ type: 'closed', reason: 'agent_end' }),
+  });
+
+  it('waits for a Live call whose provider teardown was already started', async () => {
+    const { session } = await service.createSession({});
+    await service.negotiateOffer({ sessionId: session.id, offerSdp: 'offer' });
+    let finishProviderClose!: () => void;
+    endSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishProviderClose = resolve;
+      }),
     );
+
+    const closing = service.closeSession(session.id);
+    const stopped = vi.fn();
+    const shutdown = service.shutdown().then(stopped);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(stopped).not.toHaveBeenCalled();
+    } finally {
+      finishProviderClose();
+      await Promise.all([closing, shutdown]);
+    }
+    expect((await service.getSession(session.id))?.state).toBe('closed');
   });
 
   it('cleans up a negotiated provider session if the client closes before the answer arrives', async () => {

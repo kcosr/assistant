@@ -105,11 +105,12 @@ export class VoiceService {
       clearInterval(this.leaseReaperTimer);
       this.leaseReaperTimer = null;
     }
-    await Promise.all(
-      [...this.activeCalls.keys()].map((sessionId) =>
+    await Promise.all([
+      ...this.finishingSessions.values(),
+      ...[...this.activeCalls.keys()].map((sessionId) =>
         this.closeSession(sessionId, 'server_shutdown'),
       ),
-    );
+    ]);
   }
 
   capabilities(): VoiceCapabilities {
