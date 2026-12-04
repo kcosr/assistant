@@ -1,4 +1,5 @@
 import type { EnvConfig } from '../envConfig';
+import { resolvePiSdkModel } from '../llm/piSdkProvider';
 import type { ToolContext, ToolHost } from '../tools';
 import { getAgentToolResultError } from '../tools';
 
@@ -77,6 +78,7 @@ const OPEN_SESSION_STATES: readonly VoiceSessionState[] = [
 export class VoiceService {
   private readonly store: VoiceStore;
   private readonly activeCalls = new Map<VoiceSessionId, ActiveVoiceCall>();
+  private readonly finishingSessions = new Map<VoiceSessionId, Promise<void>>();
   private readonly providerConfig: VoiceProviderConfig;
   private leaseReaperTimer: ReturnType<typeof setInterval> | null = null;
   private shuttingDown = false;
@@ -149,7 +151,7 @@ export class VoiceService {
       listsInstanceId: input.listsInstanceId?.trim() || conversation.listsInstanceId,
     });
     if (replacedSessionId) {
-      await this.releaseCall(replacedSessionId, 'attached');
+      await this.closeSession(replacedSessionId, 'replaced_by_new_session');
     }
     return { conversationId: conversation.id, session };
   }
@@ -264,6 +266,14 @@ export class VoiceService {
       };
     }
 
+    const backend =
+      tools.length > 0
+        ? await resolvePiSdkModel({ modelSpec: config.backendModel }).catch(() => {
+            throw new Error(
+              `Configured GPT-Live backend model "${config.backendModel}" is unavailable in the Pi registry. Check OPENAI_LIVE_BACKEND_MODEL.`,
+            );
+          })
+        : undefined;
     const history = liveHistory(conversation);
     const { answerSdp, providerCallId } = await negotiateOpenAiLiveSession({
       apiKey,
@@ -299,7 +309,7 @@ export class VoiceService {
       onTranscript: (role, text, final) =>
         this.recordTranscript(session.id, conversation.id, role, text, final),
       onDelegation: (transcript, signal) => {
-        if (tools.length === 0) {
+        if (!backend) {
           return Promise.resolve('I don’t have any connected tools in this voice session.');
         }
         const delegationSignal = AbortSignal.any([
@@ -308,7 +318,7 @@ export class VoiceService {
           AbortSignal.timeout(LIVE_DELEGATION_TIMEOUT_MS),
         ]);
         return runLiveDelegation({
-          modelSpec: config.backendModel,
+          model: backend.model,
           ...(this.options.instructions ? { instructions: this.options.instructions } : {}),
           transcript,
           tools,
@@ -437,13 +447,47 @@ export class VoiceService {
     return this.finishSession(sessionId, 'failed', reason, connection, code);
   }
 
-  private async finishSession(
+  private finishSession(
     sessionId: VoiceSessionId,
     state: 'closed' | 'failed',
     reason: string,
     connection: ProviderConnection,
     errorCode?: string,
   ): Promise<void> {
+    const finishing = this.finishingSessions.get(sessionId);
+    if (finishing) {
+      return finishing;
+    }
+    const completion = this.completeSession(
+      sessionId,
+      state,
+      reason,
+      connection,
+      errorCode,
+    ).finally(() => this.finishingSessions.delete(sessionId));
+    this.finishingSessions.set(sessionId, completion);
+    return completion;
+  }
+
+  private async completeSession(
+    sessionId: VoiceSessionId,
+    state: 'closed' | 'failed',
+    reason: string,
+    connection: ProviderConnection,
+    errorCode?: string,
+  ): Promise<void> {
+    const cleanup = this.releaseCall(sessionId, connection);
+    const [closing] = await Promise.all([
+      this.store.updateSession(
+        sessionId,
+        { state: 'closing' },
+        { from: OPEN_SESSION_STATES, events: [] },
+      ),
+      cleanup,
+    ]);
+    if (!closing) {
+      return;
+    }
     const events: VoiceClientEventInput[] =
       state === 'closed'
         ? [
@@ -454,16 +498,14 @@ export class VoiceService {
             { type: 'error', code: errorCode ?? 'voice_failed', message: reason },
             { type: 'session_state', state, message: reason },
           ];
-    const cleanup = this.releaseCall(sessionId, connection);
-    try {
-      await this.store.updateSession(
-        sessionId,
-        { state, lastError: state === 'failed' ? reason : null },
-        { from: OPEN_SESSION_STATES, events },
-      );
-    } finally {
-      await cleanup;
-    }
+    await this.store.updateSession(
+      sessionId,
+      {
+        state,
+        lastError: state === 'failed' || reason === 'replaced_by_new_session' ? reason : null,
+      },
+      { from: ['closing'], events },
+    );
   }
 
   private async recordTranscript(

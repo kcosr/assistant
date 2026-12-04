@@ -4,7 +4,9 @@ const TRANSCRIPT_PAUSE_MS = 1_000;
 const DELEGATION_SETTLE_MS = 500;
 const TRANSCRIPT_WAIT_MS = 2_000;
 const MAX_DELEGATION_SPEECH_LAG_MS = 1_500;
+const ACKNOWLEDGMENT_WINDOW_MS = 500;
 const MAX_RECENT_FRAGMENTS = 200;
+const MAX_HISTORY_TURNS = 48;
 const MAX_TRACKED_IDS = 1_024;
 const MAX_PENDING_DELEGATIONS = 4;
 const MAX_SEGMENT_CHARS = 4_000;
@@ -99,6 +101,8 @@ export class LiveConversation {
   private delegationTimer: NodeJS.Timeout | undefined;
   private delegationRunning = false;
   private handledThroughMs = 0;
+  private archivedTurns: TranscriptFragment[] = [];
+  private evictedUserThroughMs = 0;
 
   constructor(private readonly options: LiveConversationOptions) {}
 
@@ -154,7 +158,10 @@ export class LiveConversation {
       receivedAtMs: Date.now(),
     };
     this.fragments.push(fragment);
-    if (this.fragments.length > MAX_RECENT_FRAGMENTS) this.fragments.shift();
+    if (this.fragments.length > MAX_RECENT_FRAGMENTS) {
+      const oldest = this.fragments.shift()!;
+      this.archiveFragment(oldest);
+    }
 
     const previous = this.transcripts.get(role);
     const other = this.transcripts.get(role === 'user' ? 'assistant' : 'user');
@@ -176,6 +183,24 @@ export class LiveConversation {
       transcript.timer.unref();
     }
     this.scheduleDelegation();
+  }
+
+  private archiveFragment(fragment: TranscriptFragment): void {
+    if (fragment.role === 'user') {
+      this.evictedUserThroughMs = Math.max(this.evictedUserThroughMs, fragment.endMs);
+    }
+    const turns = collectTurns([...this.archivedTurns, fragment]).slice(-MAX_HISTORY_TURNS);
+    let remaining = MAX_CONTEXT_CHARS;
+    for (let index = turns.length - 1; index >= 0; index -= 1) {
+      const turn = turns[index]!;
+      if (turn.text.length >= remaining) {
+        turn.text = turn.text.slice(-remaining);
+        this.archivedTurns = turns.slice(index);
+        return;
+      }
+      remaining -= turn.text.length;
+    }
+    this.archivedTurns = turns;
   }
 
   private flushTranscript(role: TranscriptRole): void {
@@ -222,14 +247,19 @@ export class LiveConversation {
       .at(-1);
     // A delegation carries no task description. Dispatch only if it has fresh, unclaimed speech.
     if (!last || offsetMs - last.endMs > MAX_DELEGATION_SPEECH_LAG_MS) return undefined;
+    // Live may speak a brief acknowledgment immediately before it delegates.
     const alreadyAnswered = turns.some(
       (turn) =>
         turn.role === 'assistant' &&
         turn.text.trim() &&
         turn.startMs >= last.endMs &&
-        turn.endMs <= offsetMs,
+        turn.endMs < offsetMs - ACKNOWLEDGMENT_WINDOW_MS,
     );
-    return alreadyAnswered ? undefined : last;
+    if (alreadyAnswered) return undefined;
+    const prefixEvicted =
+      this.evictedUserThroughMs > this.handledThroughMs &&
+      last.startMs - this.evictedUserThroughMs <= TRANSCRIPT_PAUSE_MS;
+    return prefixEvicted ? { ...last, truncated: true } : last;
   }
 
   private scheduleDelegation(): void {
@@ -275,9 +305,10 @@ export class LiveConversation {
       return;
     }
 
-    const history = collectTurns(
-      this.fragments.filter((fragment) => fragment.endMs <= request.startMs),
-    )
+    const earlierFragments = [...this.archivedTurns, ...this.fragments].filter(
+      (fragment) => fragment.endMs <= request.startMs,
+    );
+    const history = collectTurns(earlierFragments)
       .filter((turn) => turn.text.trim())
       .map((turn) => `${turn.role === 'user' ? 'User' : 'Assistant'}: ${turn.text.trim()}`)
       .join('\n');

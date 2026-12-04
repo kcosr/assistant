@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { EnvConfig } from '../envConfig';
+import { resolvePiSdkModel } from '../llm/piSdkProvider';
 import { CodingToolHost, type ToolContext, type ToolHost } from '../tools';
 import { runLiveDelegation } from './liveDelegation';
 import {
@@ -32,6 +33,11 @@ vi.mock('./openaiLive', () => ({
 }));
 
 vi.mock('./liveDelegation', () => ({ runLiveDelegation: vi.fn() }));
+
+vi.mock('../llm/piSdkProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../llm/piSdkProvider')>()),
+  resolvePiSdkModel: vi.fn(),
+}));
 
 const tempDirs: string[] = [];
 
@@ -242,6 +248,11 @@ describe('VoiceService with GPT-Live', () => {
     vi.stubEnv('OPENAI_LIVE_MODEL', 'gpt-live-1.1');
     vi.stubEnv('OPENAI_LIVE_VOICE', 'marin');
     vi.stubEnv('OPENAI_LIVE_BACKEND_MODEL', 'fixture/text-model');
+    vi.mocked(resolvePiSdkModel).mockResolvedValue({
+      providerId: 'fixture',
+      modelId: 'text-model',
+      model: { id: 'text-model' } as Awaited<ReturnType<typeof resolvePiSdkModel>>['model'],
+    });
     vi.mocked(negotiateOpenAiLiveSession).mockResolvedValue({
       answerSdp: 'live-answer',
       providerCallId: 'live_test',
@@ -315,7 +326,7 @@ describe('VoiceService with GPT-Live', () => {
       voice: 'marin',
     });
     vi.mocked(runLiveDelegation).mockImplementationOnce(async (options) => {
-      expect(options.modelSpec).toBe('fixture/text-model');
+      expect(options.model.id).toBe('text-model');
       expect(options.transcript).toContain('Find my groceries list');
       expect(options.tools.map((tool) => tool.name)).toEqual(['lists_get', 'interaction_end']);
       const result = await options.executeTool({
@@ -336,6 +347,7 @@ describe('VoiceService with GPT-Live', () => {
       providerCallId: 'live_test',
     });
     expect(negotiateOpenAiRealtimeCall).not.toHaveBeenCalled();
+    expect(resolvePiSdkModel).toHaveBeenCalledWith({ modelSpec: 'fixture/text-model' });
     await speakAndDelegate('Find my groceries list.');
     await vi.waitFor(
       () =>
@@ -429,6 +441,11 @@ describe('VoiceService with GPT-Live', () => {
     const next = await service.createSession({ conversationId: prior.conversationId });
     expect(endSession).toHaveBeenCalledTimes(1);
     expect((await service.getSession(prior.session.id))?.state).toBe('closed');
+    const events = await service.events(prior.session.id, 0);
+    const lastTranscript = events.findIndex((event) => event.type === 'transcript');
+    const closed = events.findIndex((event) => event.type === 'closed');
+    expect(lastTranscript).toBeGreaterThanOrEqual(0);
+    expect(closed).toBeGreaterThan(lastTranscript);
 
     await service.negotiateOffer({ sessionId: next.session.id, offerSdp: 'next-offer' });
     expect(negotiateOpenAiLiveSession).toHaveBeenLastCalledWith(
@@ -438,5 +455,21 @@ describe('VoiceService with GPT-Live', () => {
         }),
       }),
     );
+  });
+
+  it('rejects an unknown delegation model before opening an OpenAI Live session', async () => {
+    vi.mocked(resolvePiSdkModel).mockRejectedValueOnce(new Error('Pi registry error'));
+    const { session } = await service.createSession({});
+
+    await expect(
+      service.negotiateOffer({ sessionId: session.id, offerSdp: 'offer' }),
+    ).rejects.toThrow(
+      'Configured GPT-Live backend model "fixture/text-model" is unavailable in the Pi registry',
+    );
+    expect(negotiateOpenAiLiveSession).not.toHaveBeenCalled();
+    expect(await service.getSession(session.id)).toMatchObject({
+      state: 'failed',
+      lastError: expect.stringContaining('OPENAI_LIVE_BACKEND_MODEL'),
+    });
   });
 });

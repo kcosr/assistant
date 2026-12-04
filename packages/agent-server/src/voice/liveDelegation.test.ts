@@ -1,13 +1,11 @@
 import type { AssistantMessage, Model, ToolCall } from '@earendil-works/pi-ai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { completePiSdkModel, getPiSdkModels, getPiSdkProviders } from '../llm/piSdkRuntime';
+import { completePiSdkModel } from '../llm/piSdkRuntime';
 import { runLiveDelegation } from './liveDelegation';
 
 vi.mock('../llm/piSdkRuntime', () => ({
   completePiSdkModel: vi.fn(),
-  getPiSdkModels: vi.fn(),
-  getPiSdkProviders: vi.fn(),
 }));
 
 const model: Model<'openai-responses'> = {
@@ -59,7 +57,7 @@ function reply(
 
 function makeOptions() {
   return {
-    modelSpec: 'openai/backend-model',
+    model,
     transcript: 'Current user request: Check my shopping list.',
     instructions: 'Refer to the user by their first name.',
     tools: [lookup],
@@ -70,8 +68,6 @@ function makeOptions() {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(getPiSdkProviders).mockResolvedValue(['openai']);
-  vi.mocked(getPiSdkModels).mockResolvedValue([model]);
 });
 
 describe('runLiveDelegation', () => {
@@ -159,12 +155,31 @@ describe('runLiveDelegation', () => {
     expect(options.executeTool).toHaveBeenCalledTimes(1);
   });
 
-  it('clips oversized commentary without corrupting UTF-8', async () => {
-    const prefix = 'a'.repeat(499);
+  it('keeps the complete result when it fits the commentary budget', async () => {
+    const text = '茶'.repeat(166) + 'OK';
+    vi.mocked(completePiSdkModel).mockResolvedValueOnce(reply([{ type: 'text', text }]));
+
+    expect(Buffer.byteLength(text)).toBe(500);
+    await expect(runLiveDelegation(makeOptions())).resolves.toBe(text);
+  });
+
+  it('shortens oversized commentary at a word boundary and marks the truncation', async () => {
+    const prefix = 'Tea is available. '.repeat(26);
     vi.mocked(completePiSdkModel).mockResolvedValueOnce(
-      reply([{ type: 'text', text: `${prefix}🍵` }]),
+      reply([{ type: 'text', text: `${prefix}${'spearmint'.repeat(8)}` }]),
     );
 
-    await expect(runLiveDelegation(makeOptions())).resolves.toBe(prefix);
+    const spoken = await runLiveDelegation(makeOptions());
+    expect(spoken).toBe(`${prefix.trimEnd()} [Answer shortened.]`);
+    expect(Buffer.byteLength(spoken)).toBeLessThanOrEqual(500);
+  });
+
+  it('preserves valid UTF-8 when a single word exceeds the commentary budget', async () => {
+    const text = 'a' + 'é'.repeat(300);
+    vi.mocked(completePiSdkModel).mockResolvedValueOnce(reply([{ type: 'text', text }]));
+
+    const spoken = await runLiveDelegation(makeOptions());
+    expect(spoken).toBe(`a${'é'.repeat(239)} [Answer shortened.]`);
+    expect(Buffer.byteLength(spoken)).toBeLessThanOrEqual(500);
   });
 });

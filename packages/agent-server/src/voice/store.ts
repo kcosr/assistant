@@ -125,10 +125,8 @@ export class VoiceStore {
       const prior = this.data.sessions.find((s) => s.id === conversation.activeSessionId);
       if (prior && prior.state !== 'closed' && prior.state !== 'failed') {
         replacedSessionId = prior.id;
-        prior.state = 'closed';
+        prior.state = 'closing';
         prior.updatedAtMs = Date.now();
-        prior.lastError = 'replaced_by_new_session';
-        this.pushEvent(prior, { type: 'closed', reason: 'replaced_by_new_session' });
       }
     }
     const now = Date.now();

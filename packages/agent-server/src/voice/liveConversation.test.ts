@@ -135,6 +135,20 @@ describe('LiveConversation', () => {
     await call.close();
   });
 
+  it('accepts a fresh request when Live acknowledges it before delegating', async () => {
+    const { call, onDelegation } = createCall();
+    call.handleEvent(transcript('user', 'Check the list.', 100, 800));
+    call.handleEvent(transcript('assistant', 'I’ll check.', 1_000, 1_500));
+    call.handleEvent(delegation('lookup', 1_580));
+    await vi.advanceTimersByTimeAsync(600);
+
+    expect(onDelegation).toHaveBeenCalledWith(
+      'Current user request:\nCheck the list.',
+      expect.any(AbortSignal),
+    );
+    await call.close();
+  });
+
   it('asks for a shorter request before running an incomplete transcript', async () => {
     const { call, send, onDelegation } = createCall();
     call.handleEvent(transcript('user', 'Please do not '.repeat(400), 100, 700));
@@ -146,6 +160,48 @@ describe('LiveConversation', () => {
         delegation_id: 'long-request',
         content: 'Could you repeat the request more briefly?',
       }),
+    );
+    await call.close();
+  });
+
+  it('does not delegate the tail of an utterance whose prefix left the fragment window', async () => {
+    const { call, send, onDelegation } = createCall();
+    call.handleEvent(transcript('user', 'Do not', 50, 100));
+    for (let index = 0; index < 210; index += 1) {
+      const start = 100 + index * 10;
+      call.handleEvent(transcript('user', ' wait', start, start + 10));
+    }
+    call.handleEvent(transcript('user', ' open my list.', 2_200, 2_300));
+    call.handleEvent(delegation('long-request', 2_350));
+    await vi.advanceTimersByTimeAsync(600);
+
+    expect(onDelegation).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        delegation_id: 'long-request',
+        content: 'Could you repeat the request more briefly?',
+      }),
+    );
+    await call.close();
+  });
+
+  it('keeps earlier conversation context after its original fragments leave the window', async () => {
+    const { call, onDelegation } = createCall();
+    call.handleEvent(transcript('user', 'My list is called Groceries.', 100, 500));
+    for (let index = 0; index < 450; index += 1) {
+      const start = 1_000 + index * 10;
+      call.handleEvent(transcript('assistant', ' Ready.', start, start + 10));
+    }
+    call.handleEvent(transcript('user', 'How many items are in it?', 6_700, 7_150));
+    call.handleEvent(delegation('lookup', 7_250));
+    await vi.advanceTimersByTimeAsync(600);
+
+    expect(onDelegation).toHaveBeenCalledWith(
+      expect.stringContaining('User: My list is called Groceries.'),
+      expect.any(AbortSignal),
+    );
+    expect(onDelegation.mock.calls[0]?.[0]).toContain(
+      'Current user request:\nHow many items are in it?',
     );
     await call.close();
   });

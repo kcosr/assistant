@@ -91,6 +91,8 @@ To use GPT-Live, set `OPENAI_VOICE_PROVIDER=live` and `OPENAI_API_KEY` in the ag
 
 GPT-Live handles the conversation through OpenAI's Live API. When it delegates a task, Assistant sends recent transcript context to the selected Pi backend model. Assistant executes the allowed tools on the server and sends a short result back for GPT-Live to say. Set `OPENAI_LIVE_BACKEND_MODEL` to choose the model and provider that receive that context. [OpenAI client delegation guide](https://developers.openai.com/api/docs/guides/live-delegation)
 
+For Live calls with tools enabled, Assistant checks the configured backend model against the Pi registry before starting the call.
+
 `GET /api/voice/capabilities` reports the selected `agentRealtime.provider`, model, voice, and whether the OpenAI key is configured.
 
 #### Realtime tool allowlist (`config.json`)
