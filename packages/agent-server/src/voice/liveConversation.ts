@@ -63,7 +63,9 @@ function joinsTranscript(
   const speakerChanged =
     other &&
     ((other.startMs >= previous.endMs && other.startMs < next.startMs) ||
-      (other.endMs > previous.endMs && other.endMs <= next.startMs));
+      (other.startMs > previous.startMs &&
+        other.endMs > previous.endMs &&
+        other.endMs <= next.startMs));
   return !speakerChanged && next.startMs - previous.endMs <= TRANSCRIPT_PAUSE_MS;
 }
 

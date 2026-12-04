@@ -221,6 +221,25 @@ describe('LiveConversation', () => {
     await call.close();
   });
 
+  it('keeps the full caller request when interrupted assistant speech ends midsentence', async () => {
+    const { call, onDelegation, onTranscript } = createCall();
+    call.handleEvent(transcript('assistant', 'Your list has', 0, 1_000));
+    call.handleEvent(transcript('user', 'Do not', 1_800, 2_000));
+    call.handleEvent(transcript('assistant', ' three items', 1_000, 2_100));
+    call.handleEvent(transcript('user', ' delete my list.', 2_200, 2_700));
+    call.handleEvent(delegation('barge-in', 2_800));
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(onDelegation).toHaveBeenCalledWith(
+      expect.stringContaining('Current user request:\nDo not delete my list.'),
+      expect.any(AbortSignal),
+    );
+    await call.close();
+    expect(onTranscript.mock.calls.filter(([role]) => role === 'user')).toEqual([
+      ['user', 'Do not delete my list.', true],
+    ]);
+  });
+
   it('asks for a shorter request before running an incomplete transcript', async () => {
     const { call, send, onDelegation } = createCall();
     call.handleEvent(transcript('user', 'Please do not '.repeat(400), 100, 700));
