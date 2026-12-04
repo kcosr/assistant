@@ -3,8 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { CombinedPluginManifest } from '@assistant/shared';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { SessionHub } from '../../../../agent-server/src/sessionHub';
 import type { ToolContext } from '../../../../agent-server/src/tools';
 import manifestJson from '../manifest.json';
 import { createPlugin } from './index';
@@ -24,6 +25,220 @@ function createTestContext(): ToolContext {
 function createTestPlugin() {
   return createPlugin({ manifest: manifestJson as CombinedPluginManifest });
 }
+
+describe('list reminders', () => {
+  let dataDir: string;
+  const initialTime = '2030-05-01T10:00:00.000Z';
+  const reminderTime = '2030-05-02T10:00:00.000Z';
+  const laterTime = '2030-05-03T10:00:00.000Z';
+  const config = { instances: ['work', 'personal'] };
+
+  beforeEach(async () => {
+    dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'list-reminders-test-'));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(initialTime));
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  async function initialize() {
+    const plugin = createTestPlugin();
+    await plugin.initialize?.(dataDir, config);
+    const { operations, listReminders } = plugin;
+    if (!operations || !listReminders) {
+      throw new Error('Expected list operations and reminder delivery');
+    }
+    return { operations, listReminders };
+  }
+
+  it('sets, reschedules and clears an optional list reminder through list operations', async () => {
+    const { operations, listReminders } = await initialize();
+    const ctx = createTestContext();
+    const listener = vi.fn();
+    const unsubscribe = listReminders.subscribe(listener);
+    const list = (await operations.create(
+      { name: 'Weekly review', reminder_at: '2030-05-02T12:00:00+02:00' },
+      ctx,
+    )) as ListDefinition;
+    const first = { id: expect.any(String), runAt: reminderTime };
+    expect(list.reminder).toEqual(first);
+    const originalId = list.reminder?.id;
+
+    await operations.update({ id: list.id, name: 'Review' }, ctx);
+    await operations.update({ id: list.id, reminder_at: reminderTime }, ctx);
+    expect(await listReminders.list()).toEqual([{ ...first, id: originalId }]);
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    for (const reminder_at of [
+      '2030-05-03T10:00:00',
+      '2030-04-30T10:00:00Z',
+      '2030-05-03T10:00:00+99:99',
+      '9999-12-31T23:59:59-01:00',
+    ]) {
+      await expect(
+        operations.update({ id: list.id, name: 'Invalid update', reminder_at }, ctx),
+      ).rejects.toMatchObject({ code: 'invalid_arguments' });
+    }
+    expect(listener).toHaveBeenCalledTimes(3);
+    await expect(operations.get({ id: list.id }, ctx)).resolves.toMatchObject({ name: 'Review' });
+
+    const updated = (await operations.update(
+      { id: list.id, reminder_at: laterTime },
+      ctx,
+    )) as ListDefinition;
+    expect(updated.reminder).toEqual({ id: expect.any(String), runAt: laterTime });
+    expect(updated.reminder?.id).not.toBe(originalId);
+
+    unsubscribe();
+    await operations.update({ id: list.id, reminder_at: null }, ctx);
+    expect(await listReminders.list()).toEqual([]);
+    expect(listener).toHaveBeenCalledTimes(4);
+  });
+
+  it('preserves reminders across moves and clears them on task completion or removal', async () => {
+    const { operations, listReminders } = await initialize();
+    const ctx = createTestContext();
+    await operations.create({ id: 'inbox', name: 'Inbox' }, ctx);
+    await operations.create({ id: 'review', name: 'Review' }, ctx);
+    const task = (await operations['item-add'](
+      { listId: 'inbox', title: 'Apply changes', reminder_at: reminderTime },
+      ctx,
+    )) as ListItem;
+    const reminder = task.reminder;
+
+    const copy = (await operations['item-copy'](
+      { sourceListId: 'inbox', id: task.id, targetListId: 'review' },
+      ctx,
+    )) as ListItem;
+    expect(copy.reminder).toBeUndefined();
+    await expect(
+      operations['item-move']({ id: task.id, targetListId: 'review' }, ctx),
+    ).resolves.toMatchObject({ id: task.id, listId: 'review', reminder });
+
+    await operations['items-bulk-update-completed'](
+      { listId: 'review', itemIds: [task.id], completed: true },
+      ctx,
+    );
+    await expect(
+      operations['item-update']({ id: task.id, listId: 'review', reminder_at: laterTime }, ctx),
+    ).rejects.toMatchObject({ code: 'invalid_arguments' });
+    expect(await listReminders.list()).toEqual([]);
+
+    await operations['item-update'](
+      { id: task.id, listId: 'review', completed: false, reminder_at: laterTime },
+      ctx,
+    );
+    expect(await listReminders.list()).toHaveLength(1);
+    await operations['item-remove']({ id: task.id, listId: 'review' }, ctx);
+    expect(await listReminders.list()).toEqual([]);
+  });
+
+  it('rechecks due reminders, using current names and destinations after a restart', async () => {
+    const { operations } = await initialize();
+    const ctx = createTestContext();
+    const list = (await operations.create(
+      { instance_id: 'work', name: 'Inbox', reminder_at: reminderTime },
+      ctx,
+    )) as ListDefinition & { reminder: NonNullable<ListDefinition['reminder']> };
+    const task = (await operations['item-add'](
+      { instance_id: 'work', listId: list.id, title: 'Pay bill', reminder_at: reminderTime },
+      ctx,
+    )) as ListItem & { reminder: NonNullable<ListItem['reminder']> };
+    await operations.update({ instance_id: 'work', id: list.id, name: 'Bills' }, ctx);
+    await operations['item-update'](
+      { instance_id: 'work', listId: list.id, id: task.id, title: 'Pay rent' },
+      ctx,
+    );
+    await operations.move(
+      { instance_id: 'work', target_instance_id: 'personal', id: list.id },
+      ctx,
+    );
+
+    vi.setSystemTime(new Date(laterTime));
+    const restarted = await initialize();
+    expect(await restarted.listReminders.list()).toEqual([list.reminder, task.reminder]);
+    const broadcastToAll = vi.fn();
+    const sessionHub = { broadcastToAll } as unknown as SessionHub;
+    const publish = vi.fn().mockRejectedValueOnce(new Error('Could not publish'));
+    await expect(
+      restarted.listReminders.deliver({ id: task.reminder.id, sessionHub, publish }),
+    ).rejects.toThrow('Could not publish');
+    expect(await restarted.listReminders.list()).toEqual([list.reminder, task.reminder]);
+    expect(broadcastToAll).not.toHaveBeenCalled();
+
+    await restarted.listReminders.deliver({ id: task.reminder.id, sessionHub, publish });
+    expect(publish).toHaveBeenLastCalledWith({
+      title: 'Pay rent',
+      target: { type: 'list_item', instanceId: 'personal', listId: list.id, itemId: task.id },
+    });
+    expect(broadcastToAll).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          instance_id: 'personal',
+          action: 'item_updated',
+          item: expect.objectContaining({ id: task.id }),
+        }),
+      }),
+    );
+    await expect(
+      restarted.operations['item-get'](
+        { instance_id: 'personal', listId: list.id, id: task.id },
+        ctx,
+      ),
+    ).resolves.not.toHaveProperty('reminder');
+    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    expect(publish).toHaveBeenLastCalledWith({
+      title: 'Bills',
+      target: { type: 'list', instanceId: 'personal', listId: list.id },
+    });
+    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    expect(publish).toHaveBeenCalledTimes(3);
+    expect(await (await initialize()).listReminders.list()).toEqual([]);
+  });
+
+  it('does not deliver an occurrence after a queued reschedule', async () => {
+    const { operations, listReminders } = await initialize();
+    const ctx = createTestContext();
+    const list = (await operations.create(
+      { name: 'Inbox', reminder_at: reminderTime },
+      ctx,
+    )) as ListDefinition & { reminder: NonNullable<ListDefinition['reminder']> };
+    vi.setSystemTime(new Date(reminderTime));
+    const reschedule = operations.update({ id: list.id, reminder_at: laterTime }, ctx);
+    const publish = vi.fn();
+    const sessionHub = { broadcastToAll: vi.fn() } as unknown as SessionHub;
+    const deliver = listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    await Promise.all([reschedule, deliver]);
+    expect(publish).not.toHaveBeenCalled();
+    expect(await listReminders.list()).toEqual([{ id: expect.any(String), runAt: laterTime }]);
+  });
+
+  it('consumes duplicate occurrences after an interrupted list move', async () => {
+    const { operations } = await initialize();
+    const ctx = createTestContext();
+    const list = (await operations.create(
+      { instance_id: 'work', name: 'Inbox', reminder_at: reminderTime },
+      ctx,
+    )) as ListDefinition & { reminder: NonNullable<ListDefinition['reminder']> };
+    await fs.mkdir(path.join(dataDir, 'personal'), { recursive: true });
+    await fs.copyFile(
+      path.join(dataDir, 'work', 'lists.json'),
+      path.join(dataDir, 'personal', 'lists.json'),
+    );
+
+    vi.setSystemTime(new Date(reminderTime));
+    const restarted = await initialize();
+    expect(await restarted.listReminders.list()).toEqual([list.reminder]);
+    const publish = vi.fn();
+    const sessionHub = { broadcastToAll: vi.fn() } as unknown as SessionHub;
+    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(await (await initialize()).listReminders.list()).toEqual([]);
+  });
+});
 
 describe('lists plugin operations', () => {
   it('manages lists and items', async () => {

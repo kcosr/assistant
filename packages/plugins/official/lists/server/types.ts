@@ -1,4 +1,4 @@
-import type { ListCustomFieldDefinition, ListCustomFieldType } from '@assistant/shared';
+import type { ListCustomFieldDefinition, ListCustomFieldType, ListReminder } from '@assistant/shared';
 
 export type { ListCustomFieldDefinition, ListCustomFieldType };
 
@@ -6,6 +6,7 @@ export interface ListDefinition {
   id: string; // Slug identifier (lowercase alphanumeric with hyphens)
   name: string; // Display name
   description?: string;
+  reminder?: ListReminder;
   tags: string[];
   favorite?: boolean;
   /**
@@ -31,6 +32,7 @@ export interface ListItem {
   title: string;
   url?: string;
   notes?: string;
+  reminder?: ListReminder;
   tags: string[];
   addedAt: string; // ISO 8601
   updatedAt: string; // ISO 8601
@@ -76,3 +78,7 @@ export interface ListSavedQuery {
   createdAt: string; // ISO 8601
   updatedAt: string; // ISO 8601
 }
+
+export type ListReminderEntry =
+  | { type: 'list'; reminder: ListReminder; list: ListDefinition }
+  | { type: 'list_item'; reminder: ListReminder; item: ListItem };

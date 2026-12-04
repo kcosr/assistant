@@ -113,6 +113,7 @@ public final class AssistantVoiceRuntimeService extends Service {
     static final String EXTRA_STATE = "state";
     static final String EXTRA_MESSAGE = "message";
     static final String EXTRA_OPEN_SESSION_ID = "openSessionId";
+    static final String EXTRA_OPEN_NOTIFICATION_TARGET = "openNotificationTarget";
 
     static final String LEGACY_NOTIFICATION_CHANNEL_ID = "assistant_voice_mode";
     static final String NOTIFICATION_CHANNEL_ID = "assistant_voice_runtime_controls";
@@ -2200,7 +2201,22 @@ public final class AssistantVoiceRuntimeService extends Service {
             && notification.isUnread()
             && (notification.isSessionAttention()
                 || notification.isSessionLinked()
+                || notification.target != null
                 || !"none".equals(notification.voiceMode));
+    }
+
+    static Intent notificationLaunchIntent(
+        Context context,
+        AssistantVoiceNotificationRecord notification
+    ) {
+        Intent intent = new Intent(context, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (notification.target != null) {
+            intent.putExtra(EXTRA_OPEN_NOTIFICATION_TARGET, notification.target.toString());
+        } else if (notification.isSessionLinked()) {
+            intent.putExtra(EXTRA_OPEN_SESSION_ID, notification.sessionId);
+        }
+        return intent;
     }
 
     private void showDurableNotification(AssistantVoiceNotificationRecord notification) {
@@ -2211,15 +2227,10 @@ public final class AssistantVoiceRuntimeService extends Service {
         if (manager == null) {
             return;
         }
-        Intent launchIntent = new Intent(this, MainActivity.class)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        if (notification.isSessionLinked()) {
-            launchIntent.putExtra(EXTRA_OPEN_SESSION_ID, notification.sessionId);
-        }
         PendingIntent contentIntent = PendingIntent.getActivity(
             this,
             durableNotificationRequestCode(notification.id, 0),
-            launchIntent,
+            notificationLaunchIntent(this, notification),
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
         );
         String displayTitle = resolveDurableNotificationTitle(notification);

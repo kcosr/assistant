@@ -1,3 +1,4 @@
+import type { ListReminder } from '@assistant/shared';
 import type { CollectionItemSummary, CollectionReference } from './collectionTypes';
 import { CollectionTagFilterController } from './collectionTagFilterController';
 import { CollectionDropdownItemFocusController } from './collectionDropdownItemFocusController';
@@ -490,6 +491,7 @@ export class CollectionBrowserController {
       tags?: string[] | undefined;
       defaultTags?: string[] | undefined;
       customFields?: ListCustomFieldDefinition[] | undefined;
+      reminder?: ListReminder | undefined;
       instanceId?: string | undefined;
     },
   ): void {
@@ -505,6 +507,7 @@ export class CollectionBrowserController {
       tags: Array.isArray(data.tags) ? data.tags : [],
       defaultTags: Array.isArray(data.defaultTags) ? data.defaultTags : [],
       customFields: Array.isArray(data.customFields) ? data.customFields : [],
+      ...(data.reminder ? { reminder: data.reminder } : {}),
       ...(data.instanceId ? { instanceId: data.instanceId } : {}),
     });
   }
@@ -698,6 +701,7 @@ export class CollectionBrowserController {
         tags: Array.isArray(data.tags) ? data.tags : (item.tags ?? []),
         defaultTags: Array.isArray(data.defaultTags) ? data.defaultTags : [],
         customFields: Array.isArray(data.customFields) ? data.customFields : [],
+        ...(data.reminder ? { reminder: data.reminder } : {}),
       };
       const favorite = data.favorite ?? item.favorite;
       if (favorite !== undefined) {

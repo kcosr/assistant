@@ -212,6 +212,10 @@
           },
           "name": { "type": "string", "description": "List name." },
           "description": { "type": "string", "description": "List description." },
+          "reminder_at": {
+            "type": ["string", "null"],
+            "description": "One-shot list reminder. Use a future ISO date-time with a timezone offset or Z."
+          },
           "tags": { "type": "array", "items": { "type": "string" } },
           "defaultTags": { "type": "array", "items": { "type": "string" } },
           "customFields": {
@@ -251,6 +255,10 @@
           "description": {
             "type": "string",
             "description": "New description (empty string clears)."
+          },
+          "reminder_at": {
+            "type": ["string", "null"],
+            "description": "Set the one-shot list reminder to a future ISO date-time with a timezone offset or Z. Use null to clear it."
           },
           "tags": { "type": "array", "items": { "type": "string" } },
           "defaultTags": { "type": "array", "items": { "type": "string" } },
@@ -544,6 +552,10 @@
           "position": { "type": "number", "description": "Zero-based position." },
           "url": { "type": "string", "description": "Optional URL." },
           "notes": { "type": "string", "description": "Optional notes." },
+          "reminder_at": {
+            "type": ["string", "null"],
+            "description": "One-shot task reminder. Use a future ISO date-time with a timezone offset or Z."
+          },
           "tags": { "type": "array", "items": { "type": "string" } },
           "customFields": { "type": "object", "description": "Custom field values." }
         },
@@ -570,6 +582,10 @@
           "notes": { "type": ["string", "null"] },
           "tags": { "type": ["array", "null"], "items": { "type": "string" } },
           "completed": { "type": ["boolean", "null"] },
+          "reminder_at": {
+            "type": ["string", "null"],
+            "description": "Set the one-shot task reminder to a future ISO date-time with a timezone offset or Z. Use null to clear it. Completion clears the reminder."
+          },
           "customFields": { "type": ["object", "null"] },
           "touchedAt": { "type": ["string", "null"] }
         },

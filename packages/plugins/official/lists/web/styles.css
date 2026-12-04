@@ -2420,6 +2420,12 @@ body.list-row-dragging .list-item-row * {
   cursor: pointer;
 }
 
+.lists-panel .list-item-reminder {
+  display: inline-flex;
+  flex: none;
+  color: var(--color-text-secondary);
+}
+
 .lists-panel .list-item-source {
   color: var(--color-text-muted);
   font-size: 0.75rem;
@@ -3705,6 +3711,29 @@ button.list-item-menu-checkbox {
 .list-item-form-textarea {
   min-height: 60px;
   resize: vertical;
+}
+
+.list-reminder-input-group {
+  display: flex;
+  gap: var(--spacing-xs);
+}
+
+.list-reminder-input-group > input {
+  min-width: 0;
+}
+
+.list-reminder-clear {
+  background-color: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.list-reminder-clear:hover {
+  background-color: var(--color-bg-active);
+}
+
+.list-reminder-error {
+  margin: 0;
+  color: var(--color-error);
 }
 
 .list-item-custom-fields-section {

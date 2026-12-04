@@ -20,6 +20,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -98,13 +99,15 @@ public final class AssistantVoicePlugin extends Plugin {
 
         notifyListeners("stateChanged", buildStatePayload(), true);
 
-        checkLaunchIntentForOpenSession();
+        if (getActivity() != null) {
+            openNotificationFromIntent(getActivity().getIntent());
+        }
     }
 
     @Override
     protected void handleOnNewIntent(Intent intent) {
         super.handleOnNewIntent(intent);
-        checkIntentForOpenSession(intent);
+        openNotificationFromIntent(intent);
     }
 
     @Override
@@ -841,16 +844,21 @@ public final class AssistantVoicePlugin extends Plugin {
             + " hasSpeech=" + (!notification.resolveSpokenText(false).isEmpty());
     }
 
-    private void checkLaunchIntentForOpenSession() {
-        if (getActivity() == null) {
-            return;
-        }
-        checkIntentForOpenSession(getActivity().getIntent());
-    }
-
-    private void checkIntentForOpenSession(Intent intent) {
+    private void openNotificationFromIntent(Intent intent) {
         if (intent == null) {
             return;
+        }
+        String target = intent.getStringExtra(
+            AssistantVoiceRuntimeService.EXTRA_OPEN_NOTIFICATION_TARGET
+        );
+        if (target != null) {
+            intent.removeExtra(AssistantVoiceRuntimeService.EXTRA_OPEN_NOTIFICATION_TARGET);
+            try {
+                notifyListeners("openNotificationTarget", new JSObject(target), true);
+                return;
+            } catch (JSONException error) {
+                Log.w(TAG, "Invalid notification target", error);
+            }
         }
         String sessionId = intent.getStringExtra(AssistantVoiceRuntimeService.EXTRA_OPEN_SESSION_ID);
         if (sessionId == null || sessionId.trim().isEmpty()) {

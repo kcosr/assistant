@@ -1,4 +1,4 @@
-import type { LayoutPersistence } from '@assistant/shared';
+import type { LayoutPersistence, NotificationRecord } from '@assistant/shared';
 import type {
   PanelHandle,
   PanelHost,
@@ -6,31 +6,16 @@ import type {
 } from '../../../../web-client/src/controllers/panelRegistry';
 import { PanelChromeController } from '../../../../web-client/src/controllers/panelChromeController';
 import {
+  CORE_PANEL_SERVICES_CONTEXT_KEY,
+  type PanelCoreServices,
+} from '../../../../web-client/src/utils/panelServices';
+import {
   resolveSessionBaseLabel,
   type AgentLabelSummary,
   type SessionLabelSummary,
 } from '../../../../web-client/src/utils/sessionLabel';
 
 type AudioMode = 'off' | 'manual' | 'tool' | 'response';
-
-interface NotificationRecord {
-  id: string;
-  kind: 'session_attention' | 'notification';
-  title: string;
-  body: string;
-  createdAt: string;
-  readAt: string | null;
-  source: 'tool' | 'http' | 'cli' | 'system';
-  sessionId: string | null;
-  sessionTitle: string | null;
-  tts: boolean;
-  voiceMode: 'none' | 'speak' | 'speak_then_listen';
-  ttsText: string | null;
-  sourceEventId: string | null;
-  sessionActivitySeq: number | null;
-  turnOriginId: string | null;
-  turnSource?: 'scheduled_wakeup';
-}
 
 type SessionSummary = SessionLabelSummary & {
   lastSnippet?: string;
@@ -512,7 +497,7 @@ function resolveClientSessionLabel(
           : canExpandNotificationBody(n.body);
 
         const item = document.createElement('div');
-        item.className = `notif-item${isRead ? ' notif-item-read' : ''}${isCompact ? ' notif-item-compact' : ''}${n.sessionId ? ' notif-item-linkable' : ''}`;
+        item.className = `notif-item${isRead ? ' notif-item-read' : ''}${isCompact ? ' notif-item-compact' : ''}${n.sessionId || n.target ? ' notif-item-linkable' : ''}`;
         item.dataset.id = n.id;
 
         const markInteractivePress = (event: Event): void => {
@@ -729,16 +714,36 @@ function resolveClientSessionLabel(
 
         item.appendChild(content);
 
-        // Main item tap toggles read/unread
+        const openNotification = (): void => {
+          if (n.target) {
+            const services = host.getContext(
+              CORE_PANEL_SERVICES_CONTEXT_KEY,
+            ) as PanelCoreServices | null;
+            if (services?.openNotificationTarget?.(n.target)) {
+              closeTransientPanelIfNeeded();
+            }
+          } else if (n.sessionId) {
+            openSession(n.sessionId);
+          }
+        };
+
         item.addEventListener('click', (event) => {
           clearInteractivePress();
           if (isInteractiveTarget(event.target)) {
             return;
           }
-          if (n.sessionId) {
-            openSession(n.sessionId);
-          }
+          openNotification();
         });
+        if (n.target) {
+          item.tabIndex = 0;
+          item.setAttribute('role', 'link');
+          item.addEventListener('keydown', (event) => {
+            if (event.target === item && event.key === 'Enter') {
+              event.preventDefault();
+              openNotification();
+            }
+          });
+        }
 
         return item;
       };

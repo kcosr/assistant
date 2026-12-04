@@ -595,6 +595,40 @@ describe('notifications panel', () => {
     handle.unmount();
   });
 
+  it.each([
+    { type: 'list', instanceId: 'work', listId: 'today' },
+    { type: 'list_item', instanceId: 'work', listId: 'today', itemId: 'task-1' },
+  ])('opens a $type reminder without a chat session', (target) => {
+    const module = panelFactory!();
+    const openNotificationTarget = vi.fn(() => true);
+    const host = createHost({
+      getContext: (key) => (key === 'core.services' ? { openNotificationTarget } : null),
+    });
+    const container = document.createElement('div');
+    const handle = module.mount(container, host, {});
+
+    handle.onEvent!({
+      type: 'panel_event',
+      panelId: host.panelId(),
+      panelType: 'notifications',
+      payload: {
+        type: 'notification_update',
+        event: 'snapshot',
+        notifications: [makeNotification({ target, title: 'Reminder', sessionId: null })],
+      },
+    });
+
+    const item = container.querySelector<HTMLElement>('.notif-item-linkable')!;
+    item.click();
+    expect(openNotificationTarget).toHaveBeenCalledTimes(1);
+    expect(openNotificationTarget).toHaveBeenCalledWith(target);
+    expect(host.openPanel).not.toHaveBeenCalled();
+
+    item.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(openNotificationTarget).toHaveBeenCalledTimes(2);
+    handle.unmount();
+  });
+
   it('sends clear when dismiss button is clicked', async () => {
     const module = panelFactory!();
     const host = createHost();

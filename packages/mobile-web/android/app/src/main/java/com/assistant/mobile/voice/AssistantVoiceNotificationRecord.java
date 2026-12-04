@@ -1,5 +1,7 @@
 package com.assistant.mobile.voice;
 
+import org.json.JSONObject;
+
 final class AssistantVoiceNotificationRecord {
     final String id;
     final String kind;
@@ -15,6 +17,7 @@ final class AssistantVoiceNotificationRecord {
     final Integer sessionActivitySeq;
     final String turnOriginId;
     final String turnSource;
+    final JSONObject target;
 
     AssistantVoiceNotificationRecord(
         String id,
@@ -32,6 +35,29 @@ final class AssistantVoiceNotificationRecord {
         String turnOriginId,
         String turnSource
     ) {
+        this(
+            id, kind, source, title, body, readAt, sessionId, sessionTitle,
+            voiceMode, ttsText, sourceEventId, sessionActivitySeq, turnOriginId, turnSource, null
+        );
+    }
+
+    AssistantVoiceNotificationRecord(
+        String id,
+        String kind,
+        String source,
+        String title,
+        String body,
+        String readAt,
+        String sessionId,
+        String sessionTitle,
+        String voiceMode,
+        String ttsText,
+        String sourceEventId,
+        Integer sessionActivitySeq,
+        String turnOriginId,
+        String turnSource,
+        JSONObject target
+    ) {
         this.id = trim(id);
         this.kind = trim(kind);
         this.source = trim(source);
@@ -46,6 +72,7 @@ final class AssistantVoiceNotificationRecord {
         this.sessionActivitySeq = sessionActivitySeq;
         this.turnOriginId = trim(turnOriginId);
         this.turnSource = trim(turnSource);
+        this.target = target;
     }
 
     boolean isUnread() {

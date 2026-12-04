@@ -894,6 +894,20 @@ export type NotificationSource = z.infer<typeof NotificationSourceSchema>;
 export const NotificationVoiceModeSchema = z.enum(['none', 'speak', 'speak_then_listen']);
 export type NotificationVoiceMode = z.infer<typeof NotificationVoiceModeSchema>;
 
+const ListNotificationTargetSchema = z.object({
+  instanceId: z.string().trim().min(1),
+  listId: z.string().trim().min(1),
+});
+
+export const NotificationTargetSchema = z.discriminatedUnion('type', [
+  ListNotificationTargetSchema.extend({ type: z.literal('list') }),
+  ListNotificationTargetSchema.extend({
+    type: z.literal('list_item'),
+    itemId: z.string().trim().min(1),
+  }),
+]);
+export type NotificationTarget = z.infer<typeof NotificationTargetSchema>;
+
 export const NotificationRecordSchema = z.object({
   id: z.string(),
   kind: NotificationKindSchema,
@@ -911,6 +925,7 @@ export const NotificationRecordSchema = z.object({
   sessionActivitySeq: z.number().int().nonnegative().nullable(),
   turnOriginId: z.string().nullable(),
   turnSource: z.literal('scheduled_wakeup').optional(),
+  target: NotificationTargetSchema.optional(),
 });
 export type NotificationRecord = z.infer<typeof NotificationRecordSchema>;
 

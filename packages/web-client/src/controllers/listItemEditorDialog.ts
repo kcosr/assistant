@@ -4,6 +4,7 @@ import type { ListPanelItem } from './listPanelController';
 import { applyTagColorToElement, normalizeTag } from '../utils/tagColors';
 import { MarkdownViewerController } from './markdownViewerController';
 import { ListSelectionPicker } from './listSelectionPicker';
+import { createListReminderField } from './listReminderField';
 import {
   formatListItemReferenceLabel,
   getListItemReferenceTypeLabel,
@@ -637,6 +638,11 @@ export class ListItemEditorDialog {
     notesLabel.appendChild(notesInput);
     quickEditContainer.appendChild(notesLabel);
 
+    const reminderField = item?.completed ? null : createListReminderField(item?.reminder);
+    if (reminderField) {
+      quickEditContainer.appendChild(reminderField.element);
+    }
+
     const tagsRow = document.createElement('div');
     tagsRow.className = 'list-item-form-label';
 
@@ -1245,6 +1251,17 @@ export class ListItemEditorDialog {
       true,
     );
 
+    const reminderReviewField = reminderField
+      ? createReviewField(
+          'Reminder',
+          reminderField.element,
+          (container) => setReviewValue(container, reminderField.displayValue()),
+          reviewMain,
+          reminderField.input,
+          true,
+        )
+      : undefined;
+
     if (customFieldsSection.fields.length > 0) {
       const customTitle = document.createElement('summary');
       customTitle.className = 'list-item-review-section-title list-item-custom-fields-title';
@@ -1389,6 +1406,9 @@ export class ListItemEditorDialog {
     attachReviewListeners(titleInput);
     attachReviewListeners(urlInput);
     attachReviewListeners(notesInput);
+    if (reminderField) {
+      attachReviewListeners(reminderField.input);
+    }
     attachReviewListeners(pinnedCheckbox);
     if (insertAtTopCheckbox) {
       attachReviewListeners(insertAtTopCheckbox);
@@ -1549,6 +1569,19 @@ export class ListItemEditorDialog {
         return;
       }
 
+      const reminderChange = reminderField ? reminderField.readChange() : {};
+      if (!reminderChange) {
+        if (
+          reminderReviewField &&
+          editMode === 'review' &&
+          reminderField?.input.closest('[hidden]')
+        ) {
+          toggleReviewField(reminderReviewField);
+        }
+        reminderField?.input.focus();
+        return;
+      }
+
       const url = urlInput.value.trim();
       const notes = notesInput.value.trim();
       const tags = applyPinnedTag(selectedTags, pinnedCheckbox.checked);
@@ -1592,6 +1625,7 @@ export class ListItemEditorDialog {
         url?: string;
         notes?: string;
         tags?: string[];
+        reminder_at?: string | null;
         customFields?: Record<string, unknown>;
         position?: number;
         focused?: boolean;
@@ -1601,6 +1635,7 @@ export class ListItemEditorDialog {
         url,
         notes,
         tags,
+        ...(reminderChange.runAt !== undefined ? { reminder_at: reminderChange.runAt } : {}),
       };
 
       if (!url) {

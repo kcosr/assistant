@@ -12,8 +12,11 @@ import android.view.KeyEvent;
 
 import androidx.core.app.NotificationCompat;
 
+import com.assistant.mobile.MainActivity;
 import com.assistant.mobile.R;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -35,6 +38,38 @@ import static org.junit.Assert.assertFalse;
 
 @RunWith(RobolectricTestRunner.class)
 public final class AssistantVoiceRuntimeServiceTest {
+    @Test
+    @Config(sdk = Build.VERSION_CODES.N)
+    public void listReminderTapCarriesTheTargetToMainActivity() throws Exception {
+        JSONObject target = new JSONObject()
+            .put("type", "list_item")
+            .put("instanceId", "work")
+            .put("listId", "today")
+            .put("itemId", "item-1");
+        String response = new JSONObject().put("notifications", new JSONArray().put(
+            new JSONObject()
+                .put("id", "reminder-1")
+                .put("title", "Reminder")
+                .put("body", "Send the report")
+                .put("voiceMode", "speak")
+                .put("target", target)
+        )).toString();
+        AssistantVoiceNotificationRecord record =
+            AssistantVoiceNotificationEventParser.parseListResponse(response).get(0);
+        Intent intent = AssistantVoiceRuntimeService.notificationLaunchIntent(
+            RuntimeEnvironment.getApplication(),
+            record
+        );
+
+        assertEquals(MainActivity.class.getName(), intent.getComponent().getClassName());
+        assertEquals(
+            target.toString(),
+            intent.getStringExtra(AssistantVoiceRuntimeService.EXTRA_OPEN_NOTIFICATION_TARGET)
+        );
+        assertFalse(intent.hasExtra(AssistantVoiceRuntimeService.EXTRA_OPEN_SESSION_ID));
+        assertEquals("Send the report", record.resolveSpokenText(false));
+    }
+
     @Test
     @Config(sdk = Build.VERSION_CODES.N)
     public void speechErrorsExplainRecoveryWithoutExposingProviderDetails() {

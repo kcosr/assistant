@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, rm, readFile } from 'node:fs/promises';
+import { mkdir, rm, readFile, rmdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -20,6 +20,22 @@ describe('NotificationsStore', () => {
 
   afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('leaves a failed notification delivery eligible to retry', async () => {
+    const input = { title: 'Reminder', body: 'Send the report' };
+    await store.list();
+    const blockedStorePath = path.join(tempDir, 'notifications.json');
+    await mkdir(blockedStorePath);
+
+    await expect(store.insertOnceWithRevision(input, 'system', 'occurrence-1')).rejects.toThrow();
+    expect(await store.snapshot()).toEqual({ notifications: [], total: 0, revision: 0 });
+
+    await rmdir(blockedStorePath);
+    expect(await store.insertOnceWithRevision(input, 'system', 'occurrence-1')).toMatchObject({
+      value: input,
+      revision: 1,
+    });
   });
 
   it('inserts and lists notifications newest-first', async () => {

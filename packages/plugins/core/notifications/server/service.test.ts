@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -51,6 +51,67 @@ describe('notifications service', () => {
       sourceB.shutdownNotificationsService();
       expect(sourceA.isNotificationsServiceInitialized()).toBe(false);
     } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('publishes a reminder once across concurrent delivery, dismissal, and restart', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'reminder-delivery-test-'));
+    const service = await import('./service');
+    const broadcastToAll = vi.fn();
+    const target = {
+      type: 'list_item',
+      instanceId: 'work',
+      listId: 'today',
+      itemId: 'task-1',
+    } as const;
+    const deliver = (idempotencyKey: string) =>
+      service.createNotificationRecord({
+        input: {
+          kind: 'notification',
+          title: 'Reminder',
+          body: 'Send the report',
+          sourceEventId: idempotencyKey,
+          voiceMode: 'speak',
+          target,
+        },
+        source: 'system',
+        idempotencyKey,
+        sessionHub: { broadcastToAll } as never,
+      });
+
+    try {
+      service.initializeNotificationsService(tempDir);
+      const results = await Promise.all([deliver('occurrence-1'), deliver('occurrence-1')]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(broadcastToAll).toHaveBeenCalledTimes(1);
+      expect(broadcastToAll).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            event: 'created',
+            notification: expect.objectContaining({ target, sourceEventId: 'occurrence-1' }),
+          }),
+        }),
+      );
+      expect(await service.getNotificationsStore().removeAll()).toBe(1);
+      service.shutdownNotificationsService();
+      service.initializeNotificationsService(tempDir);
+
+      expect(await deliver('occurrence-1')).toBeNull();
+      expect((await service.getNotificationsStore().list()).total).toBe(0);
+      expect(broadcastToAll).toHaveBeenCalledTimes(1);
+
+      expect(await deliver('occurrence-2')).toMatchObject({
+        notification: { target, sourceEventId: 'occurrence-2', sessionId: null },
+      });
+      service.shutdownNotificationsService();
+      service.initializeNotificationsService(tempDir);
+      expect((await service.getNotificationsStore().list()).notifications).toMatchObject([
+        { target, sourceEventId: 'occurrence-2' },
+      ]);
+      expect(broadcastToAll).toHaveBeenCalledTimes(2);
+    } finally {
+      service.shutdownNotificationsService();
       await rm(tempDir, { recursive: true, force: true });
     }
   });

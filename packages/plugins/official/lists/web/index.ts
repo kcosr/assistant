@@ -1,8 +1,10 @@
 import {
   GLOBAL_QUERY_CONTEXT_KEY,
   isGlobalQuery,
+  ListReminderSchema,
   matchesGlobalQuery,
   type GlobalQuery,
+  type ListReminder,
   type PanelEventEnvelope,
 } from '@assistant/shared';
 
@@ -283,6 +285,7 @@ type ListSummary = {
   favorite?: boolean;
   defaultTags?: string[];
   customFields?: ListCustomFieldDefinition[];
+  reminder?: ListReminder;
   savedQueries?: SavedAqlQuery[];
   updatedAt?: string;
   instanceId: string;
@@ -535,6 +538,9 @@ function parseListSummary(value: unknown, instanceId: string): ListSummary | nul
   const tags = parseStringArray(obj['tags']);
   const defaultTags = parseStringArray(obj['defaultTags']);
   const customFields = parseCustomFields(obj['customFields']);
+  const reminder = obj['reminder'] === undefined
+    ? undefined
+    : ListReminderSchema.safeParse(obj['reminder']);
   const savedQueries = parseSavedQueries(obj['savedQueries']);
   const updatedAt = typeof obj['updatedAt'] === 'string' ? obj['updatedAt'] : undefined;
   const favorite = obj['favorite'] === true;
@@ -547,6 +553,7 @@ function parseListSummary(value: unknown, instanceId: string): ListSummary | nul
     ...(favorite ? { favorite: true } : {}),
     defaultTags: defaultTags.length > 0 ? defaultTags : undefined,
     customFields,
+    ...(reminder?.success ? { reminder: reminder.data } : {}),
     savedQueries,
     updatedAt,
     instanceId,
@@ -576,6 +583,14 @@ function parseListItem(value: unknown): ListPanelItem | null {
     return null;
   }
   const parsed = obj as ListPanelItem;
+  if (obj['reminder'] !== undefined) {
+    const reminder = ListReminderSchema.safeParse(obj['reminder']);
+    if (reminder.success) {
+      parsed.reminder = reminder.data;
+    } else {
+      delete parsed.reminder;
+    }
+  }
   const sourceListId = typeof obj['sourceListId'] === 'string' ? obj['sourceListId'].trim() : '';
   if (sourceListId) {
     parsed.sourceListId = sourceListId;
@@ -2333,6 +2348,9 @@ if (!registry || typeof registry.registerPanel !== 'function') {
         if (includeEmpty || payload.customFields.length > 0) {
           args['customFields'] = payload.customFields;
         }
+        if (payload.reminderAt !== undefined) {
+          args['reminder_at'] = payload.reminderAt;
+        }
         return args;
       };
 
@@ -2413,6 +2431,7 @@ if (!registry || typeof registry.registerPanel !== 'function') {
               favorite: list.favorite,
               defaultTags: list.defaultTags ?? [],
               customFields: list.customFields ?? [],
+              ...(list.reminder ? { reminder: list.reminder } : {}),
               instanceId: targetInstanceId,
             };
           },
@@ -3483,6 +3502,7 @@ if (!registry || typeof registry.registerPanel !== 'function') {
             tags: list.tags,
             defaultTags: list.defaultTags,
             customFields: list.customFields,
+            ...(list.reminder ? { reminder: list.reminder } : {}),
             savedQueries,
             items,
             viewKind: focusView ? 'focus' : pinnedView ? 'pinned' : 'list',
@@ -3605,6 +3625,11 @@ if (!registry || typeof registry.registerPanel !== 'function') {
           activeListData.tags = list.tags;
           activeListData.defaultTags = list.defaultTags;
           activeListData.customFields = list.customFields;
+          if (list.reminder) {
+            activeListData.reminder = list.reminder;
+          } else {
+            delete activeListData.reminder;
+          }
         }
         emitGlobalTags();
         updatePanelContext();
@@ -3689,6 +3714,21 @@ if (!registry || typeof registry.registerPanel !== 'function') {
 
         if (action.startsWith('item_')) {
           browserController?.invalidatePreview({ type: 'list', id: listId, instanceId });
+        }
+
+        if (
+          action === 'item_updated' &&
+          item?.id &&
+          activeListId &&
+          isVirtualListId(activeListId) &&
+          activeListInstanceId === instanceId &&
+          mode === 'list'
+        ) {
+          const previous = activeListData?.items?.find((entry) => entry.id === item.id);
+          if (previous && previous.reminder?.id !== item.reminder?.id) {
+            await loadList(activeListId, instanceId, { silent: true });
+            return;
+          }
         }
 
         if (

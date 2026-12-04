@@ -10,10 +10,7 @@ import type { SessionIndex, SessionSummary } from '../sessionIndex';
 import type { ToolHost } from '../tools';
 import type { SearchService } from '../search/searchService';
 import { startSessionMessage } from '../sessionMessages';
-import {
-  createNotificationRecord,
-  isNotificationsServiceInitialized,
-} from '../../../plugins/core/notifications/server/service';
+import { isNotificationsServiceInitialized } from '../../../plugins/core/notifications/server/service';
 import { getDefaultModelForNewSession, getDefaultThinkingForNewSession } from '../sessionModel';
 import {
   buildSessionAttributesPatchFromConfig,
@@ -26,6 +23,8 @@ import { describeCron, parseNextRun } from './cronUtils';
 import { ScheduledSessionStore } from './scheduledSessionStore';
 import { ScheduledReminderStore } from './scheduledReminderStore';
 import { SessionWakeupStore } from './sessionWakeupStore';
+import { publishReminderNotification } from './reminderNotification';
+import { ReminderTimers } from './reminderTimers';
 import type {
   LastRunInfo,
   PersistedScheduleRecord,
@@ -123,15 +122,12 @@ export class ScheduledSessionService {
   private static readonly MAX_TIMEOUT_MS = 2_147_483_647;
   private static readonly MAX_WAKEUPS_PER_SESSION = 25;
   private static readonly MAX_REMINDERS = 25;
-  private static readonly REMINDER_RETRY_BASE_MS = 60_000;
-  private static readonly REMINDER_RETRY_MAX_MS = 60 * 60_000;
   private readonly schedules = new Map<string, ScheduleState>();
   private readonly wakeups = new Map<string, SessionWakeupConfig>();
   private readonly wakeupTimers = new Map<string, NodeJS.Timeout>();
   private readonly wakeupSessionLocks = new Map<string, Promise<unknown>>();
   private readonly reminders = new Map<string, ScheduledReminderConfig>();
-  private readonly reminderTimers = new Map<string, NodeJS.Timeout>();
-  private readonly reminderRetryAttempts = new Map<string, number>();
+  private readonly reminderTimers = new ReminderTimers((id) => void this.executeReminder(id));
   private reminderMutationQueue: Promise<unknown> = Promise.resolve();
   private initialized = false;
   private readonly spawnFn: typeof spawn;
@@ -149,22 +145,11 @@ export class ScheduledSessionService {
       options.reminderStore ?? new ScheduledReminderStore(options.store.getDataDir());
     this.createReminderNotificationFn =
       options.createReminderNotificationFn ??
-      (async (reminder) => {
-        await createNotificationRecord({
-          input: {
-            kind: 'notification',
-            title: 'Reminder',
-            body: reminder.text,
-            sessionId: null,
-            tts: true,
-            voiceMode: 'speak',
-            ttsText: reminder.text,
-            sourceEventId: reminder.reminderId,
-          },
-          source: 'system',
+      ((reminder) =>
+        publishReminderNotification({
+          ...reminder,
           ...(options.sessionHub ? { sessionHub: options.sessionHub } : {}),
-        });
-      });
+        }));
     this.isReminderDeliveryAvailableFn = options.createReminderNotificationFn
       ? () => true
       : isNotificationsServiceInitialized;
@@ -229,11 +214,7 @@ export class ScheduledSessionService {
     }
     this.wakeupTimers.clear();
     this.wakeups.clear();
-    for (const timer of this.reminderTimers.values()) {
-      clearTimeout(timer);
-    }
     this.reminderTimers.clear();
-    this.reminderRetryAttempts.clear();
     this.reminders.clear();
     this.reminderMutationQueue = Promise.resolve();
     this.initialized = false;
@@ -1034,26 +1015,10 @@ export class ScheduledSessionService {
   }
 
   private scheduleReminder(reminder: ScheduledReminderConfig): void {
-    this.reminderRetryAttempts.delete(reminder.reminderId);
-    const existingTimer = this.reminderTimers.get(reminder.reminderId);
-    if (existingTimer) {
-      clearTimeout(existingTimer);
-      this.reminderTimers.delete(reminder.reminderId);
-    }
-    const delay = Math.max(0, reminder.runAt.getTime() - Date.now());
-    const timeoutMs = Math.min(delay, ScheduledSessionService.MAX_TIMEOUT_MS);
-    const timer = setTimeout(() => {
-      if (delay > ScheduledSessionService.MAX_TIMEOUT_MS) {
-        this.scheduleReminder(reminder);
-        return;
-      }
-      void this.executeReminder(reminder.reminderId);
-    }, timeoutMs);
-    this.reminderTimers.set(reminder.reminderId, timer);
+    this.reminderTimers.schedule(reminder.reminderId, reminder.runAt.getTime());
   }
 
   private async executeReminder(reminderId: string): Promise<void> {
-    this.reminderTimers.delete(reminderId);
     await this.withReminderMutation(async () => {
       const reminder = this.reminders.get(reminderId);
       if (!reminder) {
@@ -1074,27 +1039,10 @@ export class ScheduledSessionService {
           `[scheduled-sessions] Failed to deliver reminder "${reminder.reminderId}": ${String(error)}`,
         );
         if (this.reminders.has(reminder.reminderId)) {
-          this.scheduleReminderRetry(reminder);
+          this.reminderTimers.retry(reminderId);
         }
       }
     });
-  }
-
-  private scheduleReminderRetry(reminder: ScheduledReminderConfig): void {
-    const existingTimer = this.reminderTimers.get(reminder.reminderId);
-    if (existingTimer) {
-      clearTimeout(existingTimer);
-    }
-    const attempt = (this.reminderRetryAttempts.get(reminder.reminderId) ?? 0) + 1;
-    this.reminderRetryAttempts.set(reminder.reminderId, attempt);
-    const retryMs = Math.min(
-      ScheduledSessionService.REMINDER_RETRY_BASE_MS * 2 ** (attempt - 1),
-      ScheduledSessionService.REMINDER_RETRY_MAX_MS,
-    );
-    const timer = setTimeout(() => {
-      void this.executeReminder(reminder.reminderId);
-    }, retryMs);
-    this.reminderTimers.set(reminder.reminderId, timer);
   }
 
   private async initializeWakeups(): Promise<void> {
@@ -1420,12 +1368,7 @@ export class ScheduledSessionService {
 
   private removeReminderInMemory(reminderId: string): ScheduledReminderConfig | null {
     const reminder = this.reminders.get(reminderId) ?? null;
-    const timer = this.reminderTimers.get(reminderId);
-    if (timer) {
-      clearTimeout(timer);
-      this.reminderTimers.delete(reminderId);
-    }
-    this.reminderRetryAttempts.delete(reminderId);
+    this.reminderTimers.cancel(reminderId);
     this.reminders.delete(reminderId);
     return reminder;
   }
