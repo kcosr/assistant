@@ -192,6 +192,35 @@ describe('LiveConversation', () => {
     await call.close();
   });
 
+  it('keeps a clarifying question distinct from assistant speech the caller interrupted', async () => {
+    const { call, onDelegation } = createCall();
+    call.handleEvent(transcript('assistant', 'Your lists', 0, 1_000));
+    call.handleEvent(transcript('assistant', ' are weekly', 1_000, 2_000));
+    call.handleEvent(transcript('user', 'Delete my groceries list.', 1_800, 2_600));
+    call.handleEvent(transcript('assistant', 'Weekly or monthly?', 2_800, 3_200));
+    call.handleEvent(delegation('after-interruption', 3_700));
+    await vi.advanceTimersByTimeAsync(700);
+    expect(onDelegation).not.toHaveBeenCalled();
+
+    call.handleEvent(transcript('user', 'Monthly.', 3_300, 3_600));
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(onDelegation).toHaveBeenCalledTimes(1);
+    expect(onDelegation).toHaveBeenCalledWith(
+      [
+        'Earlier conversation context:',
+        'Assistant: Your lists are weekly',
+        'User: Delete my groceries list.',
+        'Assistant: Weekly or monthly?',
+        '',
+        'Current user request:',
+        'Monthly.',
+      ].join('\n'),
+      expect.any(AbortSignal),
+    );
+    await call.close();
+  });
+
   it('asks for a shorter request before running an incomplete transcript', async () => {
     const { call, send, onDelegation } = createCall();
     call.handleEvent(transcript('user', 'Please do not '.repeat(400), 100, 700));

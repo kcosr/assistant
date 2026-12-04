@@ -59,8 +59,11 @@ function joinsTranscript(
   next: TranscriptFragment,
   other: TranscriptFragment | undefined,
 ): boolean {
-  // An utterance by the other speaker between two fragments starts a new turn.
-  const speakerChanged = other && other.startMs >= previous.endMs && other.startMs < next.startMs;
+  // Treat a completed interruption as a turn boundary even when the speakers overlapped.
+  const speakerChanged =
+    other &&
+    ((other.startMs >= previous.endMs && other.startMs < next.startMs) ||
+      (other.endMs > previous.endMs && other.endMs <= next.startMs));
   return !speakerChanged && next.startMs - previous.endMs <= TRANSCRIPT_PAUSE_MS;
 }
 
@@ -247,12 +250,12 @@ export class LiveConversation {
     // A delegation carries no task description. Dispatch only if it has fresh, unclaimed speech.
     if (!last || offsetMs - last.endMs > MAX_DELEGATION_SPEECH_LAG_MS) return undefined;
     // Intervening speech may be a clarifying question with a user reply still in transit.
-    const assistantTookTurn = turns.some(
-      (turn) =>
-        turn.role === 'assistant' &&
-        turn.text.trim() &&
-        turn.startMs >= last.endMs &&
-        turn.startMs <= offsetMs,
+    const assistantTookTurn = available.some(
+      (fragment) =>
+        fragment.role === 'assistant' &&
+        fragment.text.trim() &&
+        fragment.startMs >= last.endMs &&
+        fragment.startMs <= offsetMs,
     );
     if (assistantTookTurn) return undefined;
     const prefixEvicted =
