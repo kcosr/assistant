@@ -1,8 +1,11 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+import { NotificationTargetSchema } from '@assistant/shared';
+
 import type {
+  CreateNotificationInput,
   NotificationRecord,
   NotificationSource,
   NotificationKind,
@@ -13,6 +16,7 @@ import type {
 
 interface StoreData {
   notifications: NotificationRecord[];
+  deliveryKeys?: string[];
 }
 
 export interface NotificationSnapshot {
@@ -66,6 +70,7 @@ function normalizeNullableNumber(value: unknown): number | null {
 
 function normalizeStoredNotification(value: NotificationRecord): NotificationRecord {
   const tts = value.tts === true;
+  const target = NotificationTargetSchema.safeParse(value.target);
   return {
     id: value.id,
     kind: normalizeKind((value as NotificationRecord & { kind?: unknown }).kind),
@@ -92,6 +97,7 @@ function normalizeStoredNotification(value: NotificationRecord): NotificationRec
     turnOriginId: normalizeNullableString(
       (value as NotificationRecord & { turnOriginId?: unknown }).turnOriginId,
     ),
+    ...(target.success ? { target: target.data } : {}),
   };
 }
 
@@ -139,6 +145,9 @@ export class NotificationsStore {
           notifications: parsed.notifications
             .filter((notification): notification is NotificationRecord => !!notification)
             .map(normalizeStoredNotification),
+          ...(Array.isArray(parsed.deliveryKeys)
+            ? { deliveryKeys: parsed.deliveryKeys.filter((key) => typeof key === 'string') }
+            : {}),
         };
       }
     } catch (err) {
@@ -150,8 +159,15 @@ export class NotificationsStore {
     this.loaded = true;
   }
 
-  private async save(): Promise<void> {
-    await writeFile(this.dataPath, JSON.stringify(this.data, null, 2), 'utf-8');
+  private async save(data: StoreData = this.data): Promise<void> {
+    const temporaryPath = `${this.dataPath}.tmp-${crypto.randomUUID()}`;
+    try {
+      await writeFile(temporaryPath, JSON.stringify(data, null, 2), 'utf-8');
+      await rename(temporaryPath, this.dataPath);
+    } catch (error) {
+      await unlink(temporaryPath).catch(() => undefined);
+      throw error;
+    }
   }
 
   private bumpRevision(): void {
@@ -184,20 +200,7 @@ export class NotificationsStore {
   }
 
   async insert(
-    input: {
-      kind?: NotificationKind;
-      title: string;
-      body: string;
-      sessionId?: string | null;
-      sessionTitle?: string | null;
-      tts?: boolean;
-      voiceMode?: NotificationVoiceMode;
-      ttsText?: string | null;
-      sourceEventId?: string | null;
-      sessionActivitySeq?: number | null;
-      turnOriginId?: string | null;
-      turnSource?: 'scheduled_wakeup';
-    },
+    input: CreateNotificationInput,
     source: NotificationSource,
   ): Promise<NotificationRecord> {
     const { value } = await this.insertWithRevision(input, source);
@@ -205,52 +208,98 @@ export class NotificationsStore {
   }
 
   async insertWithRevision(
-    input: {
-      kind?: NotificationKind;
-      title: string;
-      body: string;
-      sessionId?: string | null;
-      sessionTitle?: string | null;
-      tts?: boolean;
-      voiceMode?: NotificationVoiceMode;
-      ttsText?: string | null;
-      sourceEventId?: string | null;
-      sessionActivitySeq?: number | null;
-      turnOriginId?: string | null;
-      turnSource?: 'scheduled_wakeup';
-    },
+    input: CreateNotificationInput,
     source: NotificationSource,
   ): Promise<NotificationMutationResult<NotificationRecord>> {
     return this.exclusive(async () => {
       await this.ensureLoaded();
-
-      const tts = input.tts ?? false;
-      const record: NotificationRecord = {
-        id: crypto.randomUUID(),
-        kind: input.kind ?? DEFAULT_KIND,
-        title: input.title,
-        body: input.body,
-        createdAt: new Date().toISOString(),
-        readAt: null,
-        source,
-        sessionId: input.sessionId ?? null,
-        sessionTitle: input.sessionTitle ?? null,
-        tts,
-        voiceMode: input.voiceMode ?? (tts ? 'speak' : 'none'),
-        ttsText: input.ttsText ?? null,
-        sourceEventId: input.sourceEventId ?? null,
-        sessionActivitySeq: input.sessionActivitySeq ?? null,
-        turnOriginId: input.turnOriginId ?? null,
-        ...(input.turnSource ? { turnSource: input.turnSource } : {}),
-      };
-
-      this.data.notifications.unshift(record);
-      this.pruneIfNeeded();
-      this.bumpRevision();
-      await this.save();
-
-      return { value: record, revision: this._revision };
+      return this.insertRecord(input, source);
     });
+  }
+
+  async insertOnceWithRevision(
+    input: CreateNotificationInput,
+    source: NotificationSource,
+    idempotencyKey: string,
+  ): Promise<NotificationMutationResult<NotificationRecord> | null> {
+    return this.exclusive(async () => {
+      await this.ensureLoaded();
+      if (this.data.deliveryKeys?.includes(idempotencyKey)) {
+        return null;
+      }
+      return this.insertRecord(input, source, idempotencyKey);
+    });
+  }
+
+  async getDeliveryKeys(prefix: string): Promise<string[]> {
+    return this.exclusive(async () => {
+      await this.ensureLoaded();
+      return (this.data.deliveryKeys ?? []).filter((key) => key.startsWith(prefix));
+    });
+  }
+
+  async acknowledgeDeliveries(keys: string[]): Promise<void> {
+    if (keys.length === 0) {
+      return;
+    }
+    const acknowledged = new Set(keys);
+    return this.exclusive(async () => {
+      await this.ensureLoaded();
+      const deliveryKeys = this.data.deliveryKeys ?? [];
+      const remaining = deliveryKeys.filter((key) => !acknowledged.has(key));
+      if (remaining.length === deliveryKeys.length) {
+        return;
+      }
+      const next = { ...this.data, deliveryKeys: remaining };
+      await this.save(next);
+      this.data = next;
+    });
+  }
+
+  private async insertRecord(
+    input: CreateNotificationInput,
+    source: NotificationSource,
+    deliveryKey?: string,
+  ): Promise<NotificationMutationResult<NotificationRecord>> {
+    const tts = input.tts ?? false;
+    const record: NotificationRecord = {
+      id: crypto.randomUUID(),
+      kind: input.kind ?? DEFAULT_KIND,
+      title: input.title,
+      body: input.body,
+      createdAt: new Date().toISOString(),
+      readAt: null,
+      source,
+      sessionId: input.sessionId ?? null,
+      sessionTitle: input.sessionTitle ?? null,
+      tts,
+      voiceMode: input.voiceMode ?? (tts ? 'speak' : 'none'),
+      ttsText: input.ttsText ?? null,
+      sourceEventId: input.sourceEventId ?? null,
+      sessionActivitySeq: input.sessionActivitySeq ?? null,
+      turnOriginId: input.turnOriginId ?? null,
+      ...(input.turnSource ? { turnSource: input.turnSource } : {}),
+      ...(input.target ? { target: NotificationTargetSchema.parse(input.target) } : {}),
+    };
+
+    const previous = this.data;
+    this.data = {
+      ...previous,
+      notifications: [record, ...previous.notifications],
+      // Keep the delivery key after dismissing or pruning its notification.
+      ...(deliveryKey !== undefined
+        ? { deliveryKeys: [...(previous.deliveryKeys ?? []), deliveryKey] }
+        : {}),
+    };
+    this.pruneIfNeeded();
+    try {
+      await this.save();
+    } catch (error) {
+      this.data = previous;
+      throw error;
+    }
+    this.bumpRevision();
+    return { value: record, revision: this._revision };
   }
 
   async upsertSessionAttention(

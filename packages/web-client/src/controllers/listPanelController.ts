@@ -26,7 +26,7 @@ import {
   sortItemsByOrderBy,
 } from '../utils/listItemQuery';
 import type { ListItemReference } from '../utils/listCustomFieldReference';
-import { matchesGlobalQuery, type GlobalQuery } from '@assistant/shared';
+import { matchesGlobalQuery, type GlobalQuery, type ListReminder } from '@assistant/shared';
 
 export interface ListMoveTarget {
   id: string;
@@ -43,6 +43,7 @@ export interface ListPanelItem {
   notes?: string;
   tags?: string[];
   customFields?: Record<string, unknown>;
+  reminder?: ListReminder;
   addedAt?: string;
   updatedAt?: string;
   touchedAt?: string;
@@ -62,6 +63,7 @@ export interface ListPanelData {
   tags?: string[];
   defaultTags?: string[];
   customFields?: ListCustomFieldDefinition[];
+  reminder?: ListReminder;
   savedQueries?: Array<{
     id: string;
     name: string;

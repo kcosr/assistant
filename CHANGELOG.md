@@ -58,6 +58,7 @@
 - Added notification-backed Android voice queueing with durable `session_attention` response notifications, append-only `voice_speak` / `voice_ask` notifications, queue-driven `speak` / `speak_then_listen` playback, stale ask validation, Android-local diagnostics, and manual `Play` / `Speak` recovery actions. ([#97](https://github.com/kcosr/assistant/pull/97))
 - Added self-contained HTML export from chat panels, preserving rendered chat formatting, offline tool expand/collapse behavior, and embedded attachment previews/downloads. ([#97](https://github.com/kcosr/assistant/pull/97))
 - Added GPT-Live for Android voice calls, including delegation to the saved voice thread and its tools. ([#146](https://github.com/kcosr/assistant/pull/146))
+- Added one-shot reminders for tasks and lists, with notifications that open the corresponding task or list. ([#147](https://github.com/kcosr/assistant/pull/147))
 
 ### Changed
 

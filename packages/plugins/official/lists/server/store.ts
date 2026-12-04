@@ -1,15 +1,23 @@
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import { matchesTags, normalizeTags } from '@assistant/shared';
+import {
+  ListReminderSchema,
+  ListReminderTimeSchema,
+  matchesTags,
+  normalizeTags,
+  type ListReminder,
+} from '@assistant/shared';
 
+import { ToolError } from '../../../../agent-server/src/tools/errors';
 import type {
   FocusEntry,
   FocusListItem,
   ListCustomFieldDefinition,
   ListDefinition,
   ListItem,
+  ListReminderEntry,
   ListsData,
   ListSavedQuery,
   PinnedListItem,
@@ -26,9 +34,9 @@ type TagMatchMode = 'all' | 'any';
 export class ListsStore {
   private readonly filePath: string;
   private data: ListsData = { lists: [], items: [] };
-  private loaded = false;
+  private loading: Promise<void> | undefined;
 
-  constructor(filePath: string) {
+  constructor(filePath: string, private readonly onSaved?: () => void) {
     this.filePath = filePath;
   }
 
@@ -52,36 +60,43 @@ export class ListsStore {
     return Array.isArray(tags) && tags.some((tag) => tag.trim().toLowerCase() === PINNED_TAG);
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) {
-      return;
-    }
-    this.loaded = true;
+  private ensureLoaded(): Promise<void> {
+    this.loading ??= this.load().catch((error: unknown) => {
+      this.loading = undefined;
+      this.data = { lists: [], items: [] };
+      throw error;
+    });
+    return this.loading;
+  }
 
+  private async load(): Promise<void> {
     try {
       const content = await readFile(this.filePath, 'utf-8');
       const parsed = JSON.parse(content) as ListsData;
-      if (parsed && Array.isArray(parsed.lists) && Array.isArray(parsed.items)) {
-        this.data = parsed;
-        // Normalize tags on load so existing data gets consistent casing and structure.
-        this.data.lists.forEach((list) => {
-          list.tags = this.normalizeTags(list.tags);
-          list.defaultTags = this.normalizeTags(list.defaultTags);
-          this.normalizeSavedQueries(list);
-        });
-        this.data.items.forEach((item) => {
-          item.tags = this.normalizeTags(item.tags);
-          if (typeof item.updatedAt !== 'string' || !item.updatedAt.trim()) {
-            item.updatedAt = item.addedAt ?? new Date().toISOString();
-          }
-          if (item.touchedAt !== undefined) {
-            if (typeof item.touchedAt !== 'string' || !item.touchedAt.trim()) {
-              delete item.touchedAt;
-            }
-          }
-        });
-        this.normalizeFocusEntries(parsed.focusEntries);
+      if (!parsed || !Array.isArray(parsed.lists) || !Array.isArray(parsed.items)) {
+        throw new Error('Invalid lists data file. Expected lists and items arrays.');
       }
+      this.data = parsed;
+      // Normalize tags on load so existing data gets consistent casing and structure.
+      this.data.lists.forEach((list) => {
+        list.tags = this.normalizeTags(list.tags);
+        list.defaultTags = this.normalizeTags(list.defaultTags);
+        this.normalizeSavedQueries(list);
+        this.normalizeStoredReminder(list);
+      });
+      this.data.items.forEach((item) => {
+        item.tags = this.normalizeTags(item.tags);
+        this.normalizeStoredReminder(item);
+        if (typeof item.updatedAt !== 'string' || !item.updatedAt.trim()) {
+          item.updatedAt = item.addedAt ?? new Date().toISOString();
+        }
+        if (item.touchedAt !== undefined) {
+          if (typeof item.touchedAt !== 'string' || !item.touchedAt.trim()) {
+            delete item.touchedAt;
+          }
+        }
+      });
+      this.normalizeFocusEntries(parsed.focusEntries);
     } catch (err) {
       const error = err as NodeJS.ErrnoException;
       if (error.code !== 'ENOENT') {
@@ -92,9 +107,92 @@ export class ListsStore {
   }
 
   private async save(): Promise<void> {
-    const dir = dirname(this.filePath);
-    await mkdir(dir, { recursive: true });
-    await writeFile(this.filePath, JSON.stringify(this.data, null, 2), 'utf-8');
+    const contents = JSON.stringify(this.data, null, 2);
+    const nextFile = `${this.filePath}.${randomUUID()}.tmp`;
+    try {
+      await mkdir(dirname(this.filePath), { recursive: true });
+      await writeFile(nextFile, contents, 'utf-8');
+      await rename(nextFile, this.filePath);
+    } catch (error) {
+      await unlink(nextFile).catch(() => undefined);
+      this.loading = undefined;
+      this.data = { lists: [], items: [] };
+      throw error;
+    }
+    this.onSaved?.();
+  }
+
+  private normalizeStoredReminder(entity: ListDefinition | ListItem): void {
+    if (entity.reminder === undefined) {
+      return;
+    }
+    const parsed = ListReminderSchema.safeParse(entity.reminder);
+    if (!parsed.success || ('completed' in entity && entity.completed)) {
+      delete entity.reminder;
+      return;
+    }
+    entity.reminder = { ...parsed.data, runAt: new Date(parsed.data.runAt).toISOString() };
+  }
+
+  private resolveReminder(
+    reminderAt: string | null | undefined,
+    current?: ListReminder,
+  ): ListReminder | undefined {
+    if (reminderAt === undefined) {
+      return current;
+    }
+    if (reminderAt === null) {
+      return undefined;
+    }
+    const parsed = ListReminderTimeSchema.safeParse(reminderAt);
+    if (!parsed.success) {
+      throw new ToolError(
+        'invalid_arguments',
+        'reminder_at must be an ISO date-time with an offset or Z',
+      );
+    }
+    const runAt = new Date(parsed.data).toISOString();
+    if (current?.runAt === runAt) {
+      return current;
+    }
+    if (Date.parse(runAt) <= Date.now()) {
+      throw new ToolError('invalid_arguments', 'reminder_at must be in the future');
+    }
+    return { id: randomUUID(), runAt };
+  }
+
+  async getReminderEntries(): Promise<ListReminderEntry[]> {
+    await this.ensureLoaded();
+    const entries: ListReminderEntry[] = [];
+    for (const list of this.data.lists) {
+      if (list.reminder) {
+        entries.push({ type: 'list', reminder: list.reminder, list });
+      }
+    }
+    for (const item of this.data.items) {
+      if (item.reminder && !item.completed) {
+        entries.push({ type: 'list_item', reminder: item.reminder, item });
+      }
+    }
+    return entries;
+  }
+
+  async clearReminder(occurrenceId: string): Promise<ListReminderEntry[]> {
+    const entries = (await this.getReminderEntries()).filter(
+      ({ reminder }) => reminder.id === occurrenceId,
+    );
+    if (!entries.length) {
+      return entries;
+    }
+    for (const entry of entries) {
+      if (entry.type === 'list') {
+        delete entry.list.reminder;
+      } else {
+        delete entry.item.reminder;
+      }
+    }
+    await this.save();
+    return entries;
   }
 
   private validateListId(id: string): void {
@@ -253,6 +351,7 @@ export class ListsStore {
     favorite?: boolean;
     defaultTags?: string[];
     customFields?: ListCustomFieldDefinition[];
+    reminderAt?: string | null;
   }): Promise<ListDefinition> {
     await this.ensureLoaded();
 
@@ -264,10 +363,12 @@ export class ListsStore {
     }
 
     const now = new Date().toISOString();
+    const reminder = this.resolveReminder(params.reminderAt);
     const list: ListDefinition = {
       id: params.id,
       name: params.name,
       tags: this.normalizeTags(params.tags),
+      ...(reminder ? { reminder } : {}),
       ...(params.favorite === true ? { favorite: true } : {}),
       defaultTags: this.normalizeTags(params.defaultTags),
       ...(params.customFields ? { customFields: params.customFields } : {}),
@@ -375,12 +476,20 @@ export class ListsStore {
     favorite?: boolean;
     defaultTags?: string[];
     customFields?: ListCustomFieldDefinition[] | null;
+    reminderAt?: string | null;
   }): Promise<ListDefinition> {
     await this.ensureLoaded();
 
     const list = this.data.lists.find((l) => l.id === params.id);
     if (!list) {
       throw new Error(`List not found: ${params.id}`);
+    }
+
+    const reminder = this.resolveReminder(params.reminderAt, list.reminder);
+    if (reminder) {
+      list.reminder = reminder;
+    } else {
+      delete list.reminder;
     }
 
     if (params.name !== undefined) {
@@ -573,6 +682,7 @@ export class ListsStore {
     tags?: string[];
     position?: number;
     customFields?: Record<string, unknown>;
+    reminderAt?: string | null;
   }): Promise<ListItem> {
     await this.ensureLoaded();
 
@@ -582,6 +692,7 @@ export class ListsStore {
     }
 
     const now = new Date().toISOString();
+    const reminder = this.resolveReminder(params.reminderAt);
     const defaultTags = this.normalizeTags(list.defaultTags);
     const itemTags = this.normalizeTags(params.tags);
     const combinedTags = this.normalizeTags([...defaultTags, ...itemTags]);
@@ -606,6 +717,7 @@ export class ListsStore {
       title: params.title,
       ...(params.url ? { url: params.url } : {}),
       ...(params.notes ? { notes: params.notes } : {}),
+      ...(reminder ? { reminder } : {}),
       tags: combinedTags,
       addedAt: now,
       updatedAt: now,
@@ -643,6 +755,7 @@ export class ListsStore {
     completed?: boolean;
     customFields?: Record<string, unknown> | null;
     touchedAt?: string | null;
+    reminderAt?: string | null;
   }): Promise<ListItem> {
     await this.ensureLoaded();
 
@@ -653,6 +766,20 @@ export class ListsStore {
 
     const now = new Date().toISOString();
     let updatedContent = false;
+
+    const completed = params.completed ?? item.completed;
+    if (completed && typeof params.reminderAt === 'string') {
+      throw new ToolError('invalid_arguments', 'Reopen the task before setting a reminder');
+    }
+    const reminder = completed ? undefined : this.resolveReminder(params.reminderAt, item.reminder);
+    if (reminder !== item.reminder) {
+      if (reminder) {
+        item.reminder = reminder;
+      } else {
+        delete item.reminder;
+      }
+      updatedContent = true;
+    }
 
     if (params.title !== undefined) {
       item.title = params.title;

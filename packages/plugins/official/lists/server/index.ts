@@ -1,4 +1,3 @@
-import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { CombinedPluginManifest } from '@assistant/shared';
@@ -11,6 +10,7 @@ import type {
   SearchProvider,
   SearchResult,
 } from '../../../../agent-server/src/plugins/types';
+import type { ListReminderSource } from '../../../../agent-server/src/scheduledSessions/listReminderService';
 import {
   DEFAULT_PLUGIN_INSTANCE_ID,
   normalizePluginInstanceId,
@@ -18,6 +18,7 @@ import {
   resolvePluginInstances,
   type PluginInstanceDefinition,
 } from '../../../../agent-server/src/plugins/instances';
+import { isNotificationsServiceInitialized } from '../../../core/notifications/server/service';
 import { ListsStore } from './store';
 import type { ListCustomFieldDefinition, ListDefinition, ListItem } from './types';
 
@@ -53,6 +54,20 @@ function parseOptionalString(value: unknown, field: string): string | undefined 
     throw new ToolError('invalid_arguments', `${field} must be a string`);
   }
   return value;
+}
+
+function parseReminderAt(value: unknown): string | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  const reminderAt = parseOptionalString(value, 'reminder_at');
+  if (reminderAt !== undefined && !isNotificationsServiceInitialized()) {
+    throw new ToolError(
+      'invalid_arguments',
+      'The notifications plugin must be enabled before setting reminders',
+    );
+  }
+  return reminderAt;
 }
 
 function parseOptionalBoolean(value: unknown, field: string): boolean | undefined {
@@ -180,7 +195,7 @@ type ListsPanelUpdate = {
   refresh?: boolean;
 };
 
-function broadcastListsUpdate(ctx: ToolContext, update: ListsPanelUpdate): void {
+function broadcastListsUpdate(ctx: Pick<ToolContext, 'sessionHub'>, update: ListsPanelUpdate): void {
   const sessionHub = ctx.sessionHub;
   if (!sessionHub) {
     return;
@@ -214,7 +229,7 @@ function broadcastListsUpdateForAll(
   }
 }
 
-function broadcastFocusUpdate(ctx: ToolContext, instanceId: string): void {
+function broadcastFocusUpdate(ctx: Pick<ToolContext, 'sessionHub'>, instanceId: string): void {
   broadcastListsUpdate(ctx, {
     instance_id: instanceId,
     listId: FOCUS_LIST_ID,
@@ -228,6 +243,44 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
   let instances: PluginInstanceDefinition[] = [];
   let instanceById = new Map<string, PluginInstanceDefinition>();
   const stores = new Map<string, ListsStore>();
+  const reminderListeners = new Set<() => void>();
+  const unreadableReminderInstances = new Set<string>();
+  let operationQueue: Promise<unknown> = Promise.resolve();
+  let saved = false;
+
+  const withListsState = <T>(operation: () => Promise<T>): Promise<T> => {
+    // A due reminder and a user edit must see a definite order, including a move
+    // that writes two instance stores.
+    const pending = operationQueue.then(async () => {
+      try {
+        return await operation();
+      } finally {
+        if (saved) {
+          saved = false;
+          for (const onChange of reminderListeners) {
+            try {
+              onChange();
+            } catch (error) {
+              console.error('[lists] Failed to notify reminder listener', error);
+            }
+          }
+        }
+      }
+    });
+    operationQueue = pending.catch(() => undefined);
+    return pending;
+  };
+
+  const serializeOperations = (
+    operations: NonNullable<PluginModule['operations']>,
+  ): NonNullable<PluginModule['operations']> =>
+    Object.fromEntries(
+      Object.entries(operations).map(([name, operation]) => [
+        name,
+        (args: Record<string, unknown>, ctx: ToolContext) =>
+          withListsState(() => operation(args, ctx)),
+      ]),
+    );
 
   const resolveInstanceId = (value: unknown): string => {
     if (value === undefined) {
@@ -278,11 +331,110 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
       throw new ToolError('plugin_not_initialized', 'Lists plugin has not been initialized');
     }
     const instanceDir = resolvePluginInstanceDataDir(baseDataDir, instanceId);
-    await mkdir(instanceDir, { recursive: true });
     const filePath = path.join(instanceDir, 'lists.json');
-    const store = new ListsStore(filePath);
+    const store = new ListsStore(filePath, () => {
+      saved = true;
+    });
     stores.set(instanceId, store);
     return store;
+  };
+
+  const reminderEntries = async () => {
+    let retryNeeded = false;
+    const byInstance = await Promise.all(
+      instances.map(async ({ id: instanceId }) => {
+        try {
+          const store = await getStore(instanceId);
+          const entries = await store.getReminderEntries();
+          if (unreadableReminderInstances.delete(instanceId)) {
+            console.info(`[lists] Reminder data is readable again for instance "${instanceId}"`);
+          }
+          return entries.map((entry) => ({ instanceId, store, entry }));
+        } catch (error) {
+          retryNeeded = true;
+          if (!unreadableReminderInstances.has(instanceId)) {
+            unreadableReminderInstances.add(instanceId);
+            console.warn(`[lists] Could not read reminder data for instance "${instanceId}"`, error);
+          }
+          return [];
+        }
+      }),
+    );
+    return { entries: byInstance.flat(), retryNeeded };
+  };
+
+  const listReminders: ListReminderSource = {
+    list: () =>
+      withListsState(async () => {
+        const { entries, retryNeeded } = await reminderEntries();
+        const byId = new Map(entries.map(({ entry }) => [entry.reminder.id, entry.reminder]));
+        return { reminders: Array.from(byId.values()), retryNeeded };
+      }),
+    subscribe(onChange) {
+      reminderListeners.add(onChange);
+      return () => {
+        reminderListeners.delete(onChange);
+      };
+    },
+    deliver: ({ id, sessionHub, publish }) =>
+      withListsState(async () => {
+        const { entries } = await reminderEntries();
+        const matches = entries.filter(({ entry }) => entry.reminder.id === id);
+        const due = matches.find(({ entry }) => Date.parse(entry.reminder.runAt) <= Date.now());
+        if (!due) {
+          return;
+        }
+        const { instanceId, entry } = due;
+        if (entry.type === 'list') {
+          await publish({
+            title: entry.list.name.trim() || 'Untitled list',
+            target: { type: 'list', instanceId, listId: entry.list.id },
+          });
+        } else {
+          await publish({
+            title: entry.item.title.trim() || 'Untitled task',
+            target: {
+              type: 'list_item',
+              instanceId,
+              listId: entry.item.listId,
+              itemId: entry.item.id,
+            },
+          });
+        }
+        // An interrupted cross-instance move can leave the same occurrence in
+        // both stores. A successful delivery consumes every copy of that ID.
+        const affected = new Map(matches.map(({ instanceId, store }) => [instanceId, store]));
+        for (const [affectedInstanceId, store] of affected) {
+          const cleared = await store.clearReminder(id);
+          for (const clearedEntry of cleared) {
+            if (clearedEntry.type === 'list') {
+              broadcastListsUpdate(
+                { sessionHub },
+                {
+                  instance_id: affectedInstanceId,
+                  listId: clearedEntry.list.id,
+                  action: 'list_updated',
+                  list: clearedEntry.list,
+                },
+              );
+            } else {
+              broadcastListsUpdate(
+                { sessionHub },
+                {
+                  instance_id: affectedInstanceId,
+                  listId: clearedEntry.item.listId,
+                  action: 'item_updated',
+                  item: clearedEntry.item,
+                  itemId: clearedEntry.item.id,
+                },
+              );
+            }
+          }
+          if (cleared.some((clearedEntry) => clearedEntry.type === 'list_item')) {
+            broadcastFocusUpdate({ sessionHub }, affectedInstanceId);
+          }
+        }
+      }),
   };
 
   const truncateSnippet = (value: string, limit = 140): string => {
@@ -506,8 +658,11 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
   };
 
   return {
-    searchProvider,
-    operations: {
+    searchProvider: {
+      search: (query, options) => withListsState(() => searchProvider.search(query, options)),
+    },
+    listReminders,
+    operations: serializeOperations({
       instance_list: async (): Promise<PluginInstanceDefinition[]> => instances,
       list: async (args): Promise<unknown> => {
         const parsed = asObject(args);
@@ -621,6 +776,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
         const description = parseOptionalString(parsed['description'], 'description');
         const tags = parseOptionalTags(parsed['tags']);
         const favorite = parseOptionalBoolean(parsed['favorite'], 'favorite');
+        const reminderAt = parseReminderAt(parsed['reminder_at']);
         const defaultTags = parseOptionalTags(parsed['defaultTags']);
         const customFieldsRaw = parsed['customFields'];
         let customFields: Array<ListCustomFieldDefinition> | undefined;
@@ -636,6 +792,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
           ...(description !== undefined ? { description } : {}),
           ...(tags !== undefined ? { tags } : {}),
           ...(favorite !== undefined ? { favorite } : {}),
+          ...(reminderAt !== undefined ? { reminderAt } : {}),
           ...(defaultTags !== undefined ? { defaultTags } : {}),
           ...(customFields !== undefined ? { customFields } : {}),
         });
@@ -655,6 +812,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
         const description = parseOptionalString(parsed['description'], 'description');
         const tags = parseOptionalTags(parsed['tags']);
         const favorite = parseOptionalBoolean(parsed['favorite'], 'favorite');
+        const reminderAt = parseReminderAt(parsed['reminder_at']);
         const defaultTags = parseOptionalTags(parsed['defaultTags']);
         const customFieldsRaw = parsed['customFields'];
         let customFields: Array<ListCustomFieldDefinition> | null | undefined;
@@ -669,6 +827,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
           description === undefined &&
           tags === undefined &&
           favorite === undefined &&
+          reminderAt === undefined &&
           defaultTags === undefined &&
           customFields === undefined
         ) {
@@ -680,6 +839,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
           ...(description !== undefined ? { description } : {}),
           ...(tags !== undefined ? { tags } : {}),
           ...(favorite !== undefined ? { favorite } : {}),
+          ...(reminderAt !== undefined ? { reminderAt } : {}),
           ...(defaultTags !== undefined ? { defaultTags } : {}),
           ...(customFields !== undefined ? { customFields } : {}),
         });
@@ -1021,6 +1181,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
         }
         const url = parseOptionalString(parsed['url'], 'url');
         const notes = parseOptionalString(parsed['notes'], 'notes');
+        const reminderAt = parseReminderAt(parsed['reminder_at']);
         const tags = parseOptionalTags(parsed['tags']);
         const customFieldsRaw = parsed['customFields'];
         let customFields: Record<string, unknown> | undefined;
@@ -1040,6 +1201,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
           ...(position !== undefined ? { position: position as number } : {}),
           ...(url !== undefined ? { url } : {}),
           ...(notes !== undefined ? { notes } : {}),
+          ...(reminderAt !== undefined ? { reminderAt } : {}),
           ...(tags !== undefined ? { tags } : {}),
           ...(customFields !== undefined ? { customFields } : {}),
         });
@@ -1110,6 +1272,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
             : typeof rawTouchedAt === 'string'
               ? rawTouchedAt
               : undefined;
+        const reminderAt = parseReminderAt(parsed['reminder_at']);
         const updated = await listsStore.updateItem({
           id: itemId,
           ...(title !== undefined ? { title } : {}),
@@ -1120,6 +1283,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
           ...(completed !== undefined ? { completed } : {}),
           ...(customFields !== undefined ? { customFields } : {}),
           ...(touchedAt !== undefined ? { touchedAt } : {}),
+          ...(reminderAt !== undefined ? { reminderAt } : {}),
         });
         broadcastListsUpdate(ctx, {
           instance_id: instanceId,
@@ -1654,17 +1818,20 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
         broadcastFocusUpdate(ctx, instanceId);
         return { results };
       },
-    },
+    }),
     async initialize(dataDir, pluginConfig): Promise<void> {
       baseDataDir = dataDir;
       instances = resolvePluginInstances('lists', pluginConfig);
       instanceById = new Map(instances.map((instance) => [instance.id, instance]));
     },
-    async shutdown(): Promise<void> {
-      stores.clear();
-      instances = [];
-      instanceById.clear();
-      baseDataDir = '';
-    },
+    shutdown: () =>
+      withListsState(async () => {
+        reminderListeners.clear();
+        unreadableReminderInstances.clear();
+        stores.clear();
+        instances = [];
+        instanceById.clear();
+        baseDataDir = '';
+      }),
   };
 }

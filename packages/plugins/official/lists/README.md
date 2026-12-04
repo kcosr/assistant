@@ -5,6 +5,7 @@ List management with a dedicated lists panel, list item CRUD, tags, and browser 
 ## Table of Contents
 
 - [Overview](#overview)
+- [Reminders](#reminders)
 - [Focus View](#focus-view)
 - [Pinned View](#pinned-view)
 - [AQL Search](#aql-search)
@@ -68,6 +69,20 @@ operations.
 
 All operations accept an optional `instance_id` (defaults to `default`), and `instance_list` reports
 configured instances.
+
+## Reminders
+
+Set one **Reminder** date and time in the item editor or list settings. An item reminder uses the
+task title, and a list reminder prompts you to review the list. You can change or clear the reminder
+in the same editor. Moving an item or list keeps its reminder. Completing or deleting a task
+cancels its pending reminder.
+
+The list and item create and update tools also accept `reminder_at`. Pass an ISO 8601 timestamp
+with a time zone offset, such as `2026-12-04T09:00:00-06:00`, to set it. Pass `null` to clear it.
+
+Due reminders appear in **Notifications** and follow the existing standalone speech setting on
+Android. Tap the notification to open its list or item. The server delivers overdue reminders
+after it restarts.
 
 ## Focus View
 

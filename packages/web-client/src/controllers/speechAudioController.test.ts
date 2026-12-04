@@ -436,6 +436,29 @@ describe('AssistantNativeVoiceBridge', () => {
     expect(remove).toHaveBeenCalledTimes(3);
   });
 
+  it('accepts validated list targets from native notification taps', () => {
+    const target = {
+      addListener: vi.fn((_eventName: string, _listener: (payload: unknown) => void) => ({
+        remove: vi.fn(),
+      })),
+    };
+    const bridge = new AssistantNativeVoiceBridge(() => ({ AssistantNativeVoice: target }));
+    const openTarget = vi.fn();
+    const unsubscribe = bridge.addOpenNotificationTargetListener(openTarget);
+    const [eventName, listener] = target.addListener.mock.calls[0]!;
+    expect(eventName).toBe('openNotificationTarget');
+    listener({ type: 'list_item', instanceId: 'work', listId: 'today' });
+    listener({ type: 'list_item', instanceId: 'work', listId: 'today', itemId: 'task-1' });
+    expect(openTarget).toHaveBeenCalledTimes(1);
+    expect(openTarget).toHaveBeenCalledWith({
+      type: 'list_item',
+      instanceId: 'work',
+      listId: 'today',
+      itemId: 'task-1',
+    });
+    unsubscribe?.();
+  });
+
   it('populates native mic input options and persists selection changes', async () => {
     ensureWebSocketGlobal();
 

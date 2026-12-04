@@ -114,7 +114,8 @@ final class AssistantVoiceNotificationEventParser {
             optTrimmedString(object, "sourceEventId", ""),
             sessionActivitySeq,
             optTrimmedString(object, "turnOriginId", ""),
-            optTrimmedString(object, "turnSource", "")
+            optTrimmedString(object, "turnSource", ""),
+            object.optJSONObject("target")
         );
     }
 

@@ -90,6 +90,34 @@ describe('ListPanelTableController double-click edit', () => {
     }
   });
 
+  it('marks reminded tasks in the title cell', () => {
+    const controller = new ListPanelTableController({
+      icons: { moreVertical: '', pin: '' },
+      renderTags: () => null,
+      recentUserItemUpdates,
+      userUpdateTimeoutMs: 1000,
+      getSelectedItemCount: () => 0,
+      showListItemMenu: vi.fn(),
+      updateListItem: vi.fn(async () => true),
+    });
+    const { tbody } = controller.renderTable({
+      ...baseRenderOptions,
+      sortedItems: [
+        { id: 'item1', title: 'Item 1' },
+        {
+          id: 'item2',
+          title: 'Item 2',
+          sourceListName: 'Focus source',
+          reminder: { id: 'occurrence', runAt: '2099-07-22T09:30:00Z' },
+        },
+      ],
+    });
+    const reminder = tbody.querySelector('.list-item-title-main .list-item-reminder');
+    expect(reminder?.getAttribute('aria-label')).toMatch(/^Reminder /);
+    expect(reminder?.closest('.list-item-row')?.textContent).toContain('Item 2');
+    expect(tbody.querySelectorAll('.list-item-reminder')).toHaveLength(1);
+  });
+
   it('calls onEditItem when double-clicking a row', () => {
     const onEditItem = vi.fn();
     const controller = new ListPanelTableController({

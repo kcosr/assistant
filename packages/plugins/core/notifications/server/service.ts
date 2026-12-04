@@ -166,13 +166,32 @@ export function buildNotificationPanelEventMessage(options: {
   });
 }
 
-export async function createNotificationRecord(options: {
+type CreateNotificationOptions = {
   input: CreateNotificationInput;
   source: NotificationSource;
   sessionHub?: SessionHub;
   sessionIndex?: SessionIndex;
-}): Promise<{ notification: NotificationRecord; event: 'created' | 'upserted'; revision: number }> {
+};
+type CreatedNotification = {
+  notification: NotificationRecord;
+  event: 'created' | 'upserted';
+  revision: number;
+};
+
+export function createNotificationRecord(
+  options: CreateNotificationOptions & { idempotencyKey?: never },
+): Promise<CreatedNotification>;
+export function createNotificationRecord(
+  options: CreateNotificationOptions & { idempotencyKey: string },
+): Promise<CreatedNotification | null>;
+export async function createNotificationRecord(
+  options: CreateNotificationOptions & { idempotencyKey?: string },
+): Promise<CreatedNotification | null> {
   const store = requireStore();
+  const idempotencyKey = options.idempotencyKey?.trim();
+  if (idempotencyKey === '') {
+    throw new Error('Notification delivery key must not be empty');
+  }
   const sessionId =
     typeof options.input.sessionId === 'string' && options.input.sessionId.trim().length > 0
       ? options.input.sessionId.trim()
@@ -185,6 +204,9 @@ export async function createNotificationRecord(options: {
   if (options.input.kind === 'session_attention') {
     if (!sessionId) {
       throw new Error('session_attention notifications require sessionId');
+    }
+    if (idempotencyKey !== undefined) {
+      throw new Error('Delivery keys require an ordinary notification');
     }
     const { value: notification, revision } = await store.upsertSessionAttentionWithRevision(
       {
@@ -212,16 +234,25 @@ export async function createNotificationRecord(options: {
     return { notification, event: 'upserted', revision };
   }
 
-  const { value: notification, revision } = await store.insertWithRevision(
-    {
-      ...options.input,
-      sessionId,
-      sessionTitle,
-    },
-    options.source,
-  );
+  const input = { ...options.input, sessionId, sessionTitle };
+  const result =
+    idempotencyKey === undefined
+      ? await store.insertWithRevision(input, options.source)
+      : await store.insertOnceWithRevision(input, options.source, idempotencyKey);
+  if (!result) {
+    return null;
+  }
+  const { value: notification, revision } = result;
   broadcast(options.sessionHub, 'created', revision, { notification });
   return { notification, event: 'created', revision };
+}
+
+export async function getNotificationDeliveryKeys(prefix: string): Promise<string[]> {
+  return requireStore().getDeliveryKeys(prefix);
+}
+
+export async function acknowledgeNotificationDeliveries(keys: string[]): Promise<void> {
+  await requireStore().acknowledgeDeliveries(keys);
 }
 
 export async function clearSessionAttentionForReply(options: {

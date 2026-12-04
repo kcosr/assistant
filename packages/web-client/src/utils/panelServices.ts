@@ -1,3 +1,4 @@
+import type { NotificationTarget } from '@assistant/shared';
 import type { ContextMenuManager } from '../controllers/contextMenu';
 import type { DialogManager } from '../controllers/dialogManager';
 import type { SessionComposerOpenOptions } from '../controllers/sessionComposerController';
@@ -21,4 +22,5 @@ export interface PanelCoreServices {
   clearContextSelection?: () => void;
   openSessionPicker?: (options: SessionPickerOpenOptions) => void;
   openSessionComposer?: (options?: SessionComposerOpenOptions) => void;
+  openNotificationTarget?: (target: NotificationTarget) => boolean;
 }

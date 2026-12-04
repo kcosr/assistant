@@ -1,3 +1,5 @@
+import type { NotificationTarget } from '@assistant/shared';
+
 export type NotificationKind = 'session_attention' | 'notification';
 export type NotificationSource = 'tool' | 'http' | 'cli' | 'system';
 export type NotificationVoiceMode = 'none' | 'speak' | 'speak_then_listen';
@@ -19,6 +21,7 @@ export interface NotificationRecord {
   sessionActivitySeq: number | null;
   turnOriginId: string | null;
   turnSource?: 'scheduled_wakeup';
+  target?: NotificationTarget;
 }
 
 export interface CreateNotificationInput {
@@ -34,6 +37,7 @@ export interface CreateNotificationInput {
   sessionActivitySeq?: number | null;
   turnOriginId?: string | null;
   turnSource?: 'scheduled_wakeup';
+  target?: NotificationTarget;
 }
 
 export interface NotificationListOptions {

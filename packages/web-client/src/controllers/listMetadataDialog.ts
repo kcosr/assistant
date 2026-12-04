@@ -1,5 +1,7 @@
+import type { ListReminder } from '@assistant/shared';
 import type { DialogManager } from './dialogManager';
 import type { ListCustomFieldDefinition, ListCustomFieldType } from './listCustomFields';
+import { createListReminderField } from './listReminderField';
 import {
   applyPinnedTag,
   hasPinnedTag,
@@ -14,6 +16,7 @@ export interface ListMetadataDialogPayload {
   favorite?: boolean;
   defaultTags: string[];
   customFields: ListCustomFieldDefinition[];
+  reminderAt?: string | null;
   instanceId?: string;
   sourceInstanceId?: string;
 }
@@ -26,6 +29,7 @@ export interface ListMetadataDialogInitialData {
   favorite?: boolean;
   defaultTags?: string[];
   customFields?: ListCustomFieldDefinition[];
+  reminder?: ListReminder;
   instanceId?: string;
 }
 
@@ -494,6 +498,9 @@ export class ListMetadataDialog {
     descriptionLabel.appendChild(descriptionInput);
     form.appendChild(descriptionLabel);
 
+    const reminderField = createListReminderField(data?.reminder);
+    form.appendChild(reminderField.element);
+
     const canonicalTagByLower = new Map<string, string>();
     for (const t of this.options.getAllKnownTags()) {
       const trimmed = t.trim();
@@ -865,6 +872,12 @@ export class ListMetadataDialog {
         return;
       }
 
+      const reminderChange = reminderField.readChange();
+      if (!reminderChange) {
+        reminderField.input.focus();
+        return;
+      }
+
       const description = descriptionInput.value.trim();
       const tags = applyPinnedTag(tagsInput.getTags(), pinnedCheckbox.checked);
       const defaultTags = defaultTagsInput.getTags();
@@ -881,6 +894,7 @@ export class ListMetadataDialog {
         favorite: favoriteCheckbox.checked,
         defaultTags,
         customFields,
+        ...(reminderChange.runAt !== undefined ? { reminderAt: reminderChange.runAt } : {}),
         ...(selectedInstanceId ? { instanceId: selectedInstanceId } : {}),
         ...(sourceInstanceId ? { sourceInstanceId } : {}),
       };

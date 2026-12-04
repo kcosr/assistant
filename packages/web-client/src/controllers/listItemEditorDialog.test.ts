@@ -927,4 +927,44 @@ describe('ListItemEditorDialog tag chips', () => {
     editNotesButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(editingField?.classList.contains('list-item-review-field--editing')).toBe(false);
   });
+
+  it('edits and clears the same reminder control in Review and Edit', async () => {
+    const updateListItem = vi.fn<ListItemEditorDialogOptions['updateListItem']>(async () => true);
+    const dialog = new ListItemEditorDialog({
+      dialogManager: createDialogManager(),
+      setStatus: vi.fn(),
+      recentUserItemUpdates: new Set<string>(),
+      userUpdateTimeoutMs: 1000,
+      createListItem: vi.fn(async () => true),
+      updateListItem,
+    });
+
+    dialog.open('edit', 'list1', {
+      id: 'item1',
+      title: 'Follow up',
+      reminder: { id: 'reminder1', runAt: '2099-07-22T09:30:00Z' },
+    }, { initialMode: 'review' });
+
+    const editButton = document.querySelector<HTMLButtonElement>('[aria-label="Edit Reminder"]')!;
+    const field = editButton.closest('.list-item-review-field')!;
+    expect(field.querySelector('.list-item-review-value')?.textContent).not.toBe('Not set');
+    editButton.click();
+    const input = field.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+    const originalValue = input.value;
+    field.querySelector<HTMLButtonElement>('[aria-label="Clear reminder"]')!.click();
+    expect(input.value).toBe('');
+    field.querySelector<HTMLButtonElement>('[aria-label="Cancel Reminder edits"]')!.click();
+    expect(input.value).toBe(originalValue);
+
+    document.querySelector<HTMLButtonElement>('.list-item-mode-toggle-button')!.click();
+    const quickEditor = document.querySelector('.list-item-form-fields')!;
+    expect(quickEditor.contains(input)).toBe(true);
+    quickEditor.querySelector<HTMLButtonElement>('[aria-label="Clear reminder"]')!.click();
+    document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+
+    expect(updateListItem).toHaveBeenCalledWith(
+      'list1', 'item1', expect.objectContaining({ reminder_at: null }),
+    );
+  });
 });

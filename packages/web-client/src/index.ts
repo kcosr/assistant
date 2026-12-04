@@ -2,6 +2,7 @@ import { bindSpeechServerControls } from './utils/speechServerControls';
 import {
   safeValidateServerMessage,
   type CombinedPluginManifest,
+  type NotificationTarget,
   type PanelBinding,
   type PanelEventEnvelope,
   type PanelPlacement,
@@ -916,6 +917,8 @@ async function main(): Promise<void> {
   let pendingInputSessionId: string | null | undefined = undefined;
   let panelHostController: PanelHostController | null = null;
   let panelWorkspace: PanelWorkspaceController | null = null;
+  let listsPanelRegistered = false;
+  let pendingNotificationTarget: NotificationTarget | null = null;
   const normalizeSessionId = (sessionId: string | null): string | null => {
     if (typeof sessionId !== 'string') {
       return null;
@@ -2546,6 +2549,14 @@ async function main(): Promise<void> {
       panelWorkspace?.reloadPanelsByType(panelType);
       panelLauncherController?.refresh();
       panelHostController?.setContext('panel.manifests', panelRegistry.listManifests());
+      if (panelType === 'lists') {
+        listsPanelRegistered = true;
+        if (pendingNotificationTarget) {
+          const target = pendingNotificationTarget;
+          pendingNotificationTarget = null;
+          openNotificationTarget(target);
+        }
+      }
     },
   });
   pluginBundleLoader.installGlobalRegistry();
@@ -2987,6 +2998,7 @@ async function main(): Promise<void> {
     },
     openSessionPicker,
     openSessionComposer,
+    openNotificationTarget,
   } satisfies PanelCoreServices);
 
   panelHostControllerInstance.setContext(CHAT_PANEL_SERVICES_CONTEXT_KEY, {
@@ -3021,6 +3033,9 @@ async function main(): Promise<void> {
     panelWorkspaceController.attach();
     panelWorkspaceController.applyDefaultPinnedPanels();
     loadOpenChatPanelTranscripts();
+    if (useNativeVoiceRuntime) {
+      nativeVoiceBridge.addOpenNotificationTargetListener(openNotificationTarget);
+    }
   }
   connectionManager = new ConnectionManager({
     createWebSocketUrl,
@@ -4639,30 +4654,28 @@ async function main(): Promise<void> {
     return ICONS.panelGrid;
   };
 
-  const handleSearchLaunch = (result: SearchApiResult, action: LaunchAction): boolean => {
-    if (action.type === 'move-to-list') {
-      void promptAndMoveListItemFromSearch({
-        result,
-        dialogManager,
-        setStatus: (text) => setStatus(statusEl, text),
-      });
-      return true;
-    }
-
+  function launchPanelTarget(
+    panelType: string,
+    payload: unknown,
+    action: Exclude<LaunchAction, { type: 'move-to-list' }>,
+    options?: { reuseWorkspacePanel?: boolean },
+  ): boolean {
     if (!panelWorkspace) {
       return false;
     }
-    const panelType = result.launch.panelType;
-    const payload = result.launch.payload;
     let panelId: string | null = null;
 
     if (action.type === 'modal') {
       panelId = panelWorkspace.openModalPanel(panelType, { focus: true });
     } else if (action.type === 'workspace') {
-      panelId = panelWorkspace.openPanel(panelType, {
-        focus: true,
-        placement: { region: 'right' },
-      });
+      if (options?.reuseWorkspacePanel && panelWorkspace.focusLastPanelOfType(panelType)) {
+        panelId = panelWorkspace.getActivePanelId();
+      } else {
+        panelId = panelWorkspace.openPanel(panelType, {
+          focus: true,
+          placement: { region: 'right' },
+        });
+      }
     } else if (action.type === 'pin') {
       panelId = panelWorkspace.openPanel(panelType, {
         focus: true,
@@ -4702,6 +4715,42 @@ async function main(): Promise<void> {
       } as PanelEventEnvelope);
     });
     return true;
+  }
+
+  function openNotificationTarget(target: NotificationTarget): boolean {
+    if (!listsPanelRegistered) {
+      if (pluginManifestsLoaded && !panelRegistry.has('lists')) {
+        setStatus(statusEl, 'Unable to open lists panel');
+        return false;
+      }
+      // The Android bridge retains taps until startup. Wait for the actual bundle too,
+      // because a placeholder panel cannot handle a lists_show event.
+      pendingNotificationTarget = target;
+      return true;
+    }
+    return launchPanelTarget(
+      'lists',
+      {
+        type: 'lists_show',
+        instance_id: target.instanceId,
+        listId: target.listId,
+        ...(target.type === 'list_item' ? { itemId: target.itemId } : {}),
+      },
+      { type: 'workspace' },
+      { reuseWorkspacePanel: true },
+    );
+  }
+
+  const handleSearchLaunch = (result: SearchApiResult, action: LaunchAction): boolean => {
+    if (action.type === 'move-to-list') {
+      void promptAndMoveListItemFromSearch({
+        result,
+        dialogManager,
+        setStatus: (text) => setStatus(statusEl, text),
+      });
+      return true;
+    }
+    return launchPanelTarget(result.launch.panelType, result.launch.payload, action);
   };
 
   commandPaletteController =

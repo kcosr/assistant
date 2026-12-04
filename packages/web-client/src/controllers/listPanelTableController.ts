@@ -13,6 +13,7 @@ import {
   type ListItemReference,
 } from '../utils/listCustomFieldReference';
 import { ICONS } from '../utils/icons';
+import { formatListReminderTime } from './listReminderField';
 
 const NOTES_EXPAND_ICON_SVG = `<svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="7" width="14" height="12" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 11h6M9 15h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const LIST_ITEM_DRAG_TYPE = 'application/x-list-item';
@@ -2403,6 +2404,17 @@ export class ListPanelTableController {
         const titleText = document.createElement('span');
         titleText.textContent = item.title;
         titleMain.appendChild(titleText);
+      }
+
+      const reminderTime = item.reminder ? formatListReminderTime(item.reminder.runAt) : '';
+      if (reminderTime) {
+        const reminder = document.createElement('span');
+        reminder.className = 'list-item-reminder';
+        reminder.innerHTML = ICONS.clock;
+        reminder.title = 'Reminder ' + reminderTime;
+        reminder.setAttribute('role', 'img');
+        reminder.setAttribute('aria-label', reminder.title);
+        titleMain.appendChild(reminder);
       }
 
       titleContent.appendChild(titleMain);

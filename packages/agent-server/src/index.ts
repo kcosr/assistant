@@ -22,6 +22,7 @@ import { MultiplexedConnection } from './ws/multiplexedConnection';
 import { killAllCliProcesses } from './ws/cliProcessRegistry';
 import { GitVersioningService } from './gitVersioning';
 import { ScheduledSessionService, ScheduledSessionStore } from './scheduledSessions';
+import { ListReminderService } from './scheduledSessions/listReminderService';
 import { SearchService } from './search/searchService';
 import {
   ClaudeSessionHistoryProvider,
@@ -138,9 +139,10 @@ export async function startServer(
   const searchService = new SearchService(pluginRegistry);
   searchService.syncFromRegistry();
 
-  const scheduledSessionsPlugin = pluginRegistry
-    ?.getRegisteredPlugins?.()
-    .find((entry) => entry.pluginId === 'scheduled-sessions');
+  const registeredPlugins = pluginRegistry?.getRegisteredPlugins?.() ?? [];
+  const scheduledSessionsPlugin = registeredPlugins.find(
+    (entry) => entry.pluginId === 'scheduled-sessions',
+  );
 
   const scheduledSessionService = scheduledSessionsPlugin
     ? new ScheduledSessionService({
@@ -169,6 +171,13 @@ export async function startServer(
   if (scheduledSessionService) {
     await scheduledSessionService.initialize();
   }
+
+  const listReminderSource = registeredPlugins.find((entry) => entry.pluginId === 'lists')?.plugin
+    .listReminders;
+  const listReminderService = listReminderSource
+    ? new ListReminderService(listReminderSource, sessionHub)
+    : undefined;
+  await listReminderService?.initialize();
 
   const voiceRealtime = appConfig?.voice?.realtime;
   const voiceService = new VoiceService(
@@ -260,6 +269,7 @@ export async function startServer(
         gitVersioningService.shutdown();
       }
       scheduledSessionService?.shutdown();
+      listReminderService?.shutdown();
       if (pluginRegistry) {
         await pluginRegistry.shutdown();
       }
@@ -274,6 +284,7 @@ export async function startServer(
       gitVersioningService.shutdown();
     }
     scheduledSessionService?.shutdown();
+    listReminderService?.shutdown();
     void voiceService.shutdown().catch((error) => {
       console.warn('[voice] shutdown failed', error);
     });

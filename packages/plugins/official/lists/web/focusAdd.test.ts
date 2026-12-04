@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PanelFactory, PanelHost } from '../../../../web-client/src/controllers/panelRegistry';
+import type {
+  PanelFactory,
+  PanelHandle,
+  PanelHost,
+} from '../../../../web-client/src/controllers/panelRegistry';
 import { DialogManager } from '../../../../web-client/src/controllers/dialogManager';
 
 const STORAGE_KEY = 'aiAssistantFocusDefaultListId';
@@ -8,12 +12,20 @@ const STORAGE_KEY = 'aiAssistantFocusDefaultListId';
 describe('virtual list add editor', () => {
   let factory: PanelFactory;
   let unmount: (() => void) | undefined;
+  let onPanelEvent: PanelHandle['onEvent'];
   let dialogManager: DialogManager;
   const lists = [
-    { id: 'work', name: 'Work', defaultTags: ['work'], customFields: [] },
+    {
+      id: 'work',
+      name: 'Work',
+      defaultTags: ['work'],
+      customFields: [],
+      reminder: { id: '0905bf58-e640-4884-8e9e-a9781bf64cec', runAt: '2099-07-22T09:30:00Z' },
+    },
     { id: 'home', name: 'Home', defaultTags: ['home'], customFields: [] },
   ];
   let availableLists = lists;
+  let focusItems: unknown[];
   let failAdd = false;
   let operations: Array<{ operation: string; body: Record<string, unknown> }>;
   const setStatus = vi.fn();
@@ -22,6 +34,7 @@ describe('virtual list add editor', () => {
     document.body.innerHTML = '';
     window.localStorage.clear();
     availableLists = lists;
+    focusItems = [];
     failAdd = false;
     operations = [];
     setStatus.mockClear();
@@ -50,6 +63,9 @@ describe('virtual list add editor', () => {
             break;
           case 'focus-get':
             result = { id: '__focus__', name: 'Focus' };
+            break;
+          case 'focus-items':
+            result = focusItems;
             break;
           case 'pinned-get':
             result = { id: '__pinned__', name: 'Pinned' };
@@ -116,6 +132,7 @@ describe('virtual list add editor', () => {
     } as unknown as PanelHost;
     const handle = factory().mount(container, host, {});
     unmount = () => handle.unmount();
+    onPanelEvent = handle.onEvent;
     handle.onVisibilityChange?.(true);
     await vi.waitFor(() => {
       expect(container.querySelector('.lists-fab-add.is-visible')).not.toBeNull();
@@ -169,11 +186,18 @@ describe('virtual list add editor', () => {
     const button = await mount();
     const select = await open(button);
     chooseList(select, 'home');
+    const reminderInput = document.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
+    reminderInput.value = '2099-07-22T09:30';
     submit();
     await vi.waitFor(() => expect(document.querySelector('.list-item-dialog')).toBeNull());
     expect(operations).toContainEqual({
       operation: 'item-add',
-      body: expect.objectContaining({ listId: 'home', title: 'New task', instance_id: 'default' }),
+      body: expect.objectContaining({
+        listId: 'home',
+        title: 'New task',
+        instance_id: 'default',
+        reminder_at: new Date('2099-07-22T09:30').toISOString(),
+      }),
     });
     expect(operations).toContainEqual({
       operation: 'focus-add',
@@ -181,6 +205,44 @@ describe('virtual list add editor', () => {
     });
     expect(window.localStorage.getItem(STORAGE_KEY)).toBe('home');
     expect((await open(button)).dataset['listId']).toBe('home');
+  });
+
+  it('preloads a real list reminder and clears it through its metadata operation', async () => {
+    await mount('work');
+    document.querySelector<HTMLButtonElement>('[aria-label="Edit list Work"]')!.click();
+    const dialog = document.querySelector('.list-metadata-dialog')!;
+    expect(dialog.querySelector<HTMLInputElement>('input[type="datetime-local"]')?.value).not.toBe('');
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Clear reminder"]')!.click();
+    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector('.list-metadata-dialog')).toBeNull());
+
+    expect(operations).toContainEqual({
+      operation: 'update',
+      body: expect.objectContaining({ id: 'work', instance_id: 'default', reminder_at: null }),
+    });
+  });
+
+  it('clears a Focus task clock when its source item reminder fires', async () => {
+    const item = { id: 'task', title: 'Follow up', listId: 'work', position: 0 };
+    const focusItem = { ...item, sourceListId: 'work', sourceListName: 'Work' };
+    focusItems = [{ ...focusItem, reminder: lists[0]!.reminder }];
+    await mount();
+    expect(document.querySelector('.list-item-reminder')).not.toBeNull();
+
+    focusItems = [focusItem];
+    onPanelEvent?.({
+      type: 'panel_event',
+      panelId: 'lists-focus-add',
+      panelType: 'lists',
+      payload: {
+        type: 'panel_update',
+        action: 'item_updated',
+        instance_id: 'default',
+        listId: 'work',
+        item,
+      },
+    });
+    await vi.waitFor(() => expect(document.querySelector('.list-item-reminder')).toBeNull());
   });
 
   it('keeps the remembered list after cancellation and allows reopening', async () => {

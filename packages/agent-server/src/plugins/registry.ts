@@ -244,6 +244,7 @@ export class DefaultPluginRegistry implements PluginRegistry {
       manifest,
       tools,
       ...(module?.searchProvider ? { searchProvider: module.searchProvider } : {}),
+      ...(module?.listReminders ? { listReminders: module.listReminders } : {}),
       ...(module?.panelEventHandlers ? { panelEventHandlers: module.panelEventHandlers } : {}),
       ...(httpRoutes.length > 0 ? { httpRoutes } : {}),
       initialize: module?.initialize ?? (async () => {}),
@@ -583,7 +584,8 @@ export class DefaultPluginRegistry implements PluginRegistry {
             parameters: tool.inputSchema,
             ...(tool.capabilities ? { capabilities: tool.capabilities } : {}),
             context: ctx,
-            handler: (args, toolContext) => tool.handler(args as Record<string, unknown>, toolContext),
+            handler: (args, toolContext) =>
+              tool.handler(args as Record<string, unknown>, toolContext),
           }),
         );
       }

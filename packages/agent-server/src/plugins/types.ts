@@ -1,11 +1,8 @@
-import type {
-  CombinedPluginManifest,
-  PanelEventEnvelope,
-  ServerMessage,
-} from '@assistant/shared';
+import type { CombinedPluginManifest, PanelEventEnvelope, ServerMessage } from '@assistant/shared';
 
 import type { PluginConfig as AppPluginConfig } from '../config';
 import type { SessionHub } from '../sessionHub';
+import type { ListReminderSource } from '../scheduledSessions/listReminderService';
 import type { SessionIndex } from '../sessionIndex';
 import type { HttpRouteHandler } from '../http/types';
 import type { AgentTool, ToolContext } from '../tools';
@@ -116,6 +113,9 @@ export interface ToolPlugin {
    */
   searchProvider?: SearchProvider;
 
+  /** Durable one-shot reminder source provided by the Lists plugin. */
+  listReminders?: ListReminderSource;
+
   /**
    * Initialise plugin state. Called once with a data
    * directory where the plugin may store persistent data,
@@ -156,6 +156,7 @@ export interface PluginModule {
   tools?: PluginToolDefinition[];
   operations?: Record<string, OperationHandler>;
   searchProvider?: SearchProvider;
+  listReminders?: ListReminderSource;
   panelEventHandlers?: Record<string, PanelEventHandler>;
   httpRoutes?: HttpRouteHandler[];
   /**

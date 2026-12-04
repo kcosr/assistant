@@ -1,4 +1,8 @@
-import type { ClientControlMessage } from '@assistant/shared';
+import {
+  NotificationTargetSchema,
+  type ClientControlMessage,
+  type NotificationTarget,
+} from '@assistant/shared';
 import { TtsAudioPlayer } from '../utils/audio';
 import type { AudioMode } from '../utils/audioMode';
 import {
@@ -131,10 +135,17 @@ export interface AssistantNativeVoiceBridgeTarget {
     | Promise<AssistantNativeVoiceInputDevice[]>;
   getState?: () => AssistantNativeVoiceStatePayload | Promise<AssistantNativeVoiceStatePayload>;
   addListener?: (
-    eventName: 'stateChanged' | 'voiceSettingsChanged' | 'runtimeError' | 'openSession',
+    eventName: AssistantNativeVoiceEvent,
     listener: (payload: unknown) => void,
   ) => AssistantNativeVoiceListenerHandle | Promise<AssistantNativeVoiceListenerHandle>;
 }
+
+type AssistantNativeVoiceEvent =
+  | 'stateChanged'
+  | 'voiceSettingsChanged'
+  | 'runtimeError'
+  | 'openSession'
+  | 'openNotificationTarget';
 
 interface AssistantNativeVoiceBridgeHost {
   AssistantNativeVoice?: AssistantNativeVoiceBridgeTarget;
@@ -329,6 +340,17 @@ export class AssistantNativeVoiceBridge {
     });
   }
 
+  addOpenNotificationTargetListener(
+    listener: (target: NotificationTarget) => void,
+  ): (() => void) | null {
+    return this.addListener('openNotificationTarget', (payload) => {
+      const target = NotificationTargetSchema.safeParse(payload);
+      if (target.success) {
+        listener(target.data);
+      }
+    });
+  }
+
   private getTarget(): AssistantNativeVoiceBridgeTarget | null {
     const host = this.getHost();
     if (!host) {
@@ -338,7 +360,7 @@ export class AssistantNativeVoiceBridge {
   }
 
   private addListener(
-    eventName: 'stateChanged' | 'voiceSettingsChanged' | 'runtimeError' | 'openSession',
+    eventName: AssistantNativeVoiceEvent,
     listener: (payload: unknown) => void,
   ): (() => void) | null {
     const target = this.getTarget();

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, rm, readFile } from 'node:fs/promises';
+import { mkdir, rename, rm, readFile, rmdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -20,6 +20,55 @@ describe('NotificationsStore', () => {
 
   afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('leaves a failed notification delivery eligible to retry', async () => {
+    const input = { title: 'Reminder', body: 'Send the report' };
+    await store.list();
+    const blockedStorePath = path.join(tempDir, 'notifications.json');
+    await mkdir(blockedStorePath);
+
+    await expect(store.insertOnceWithRevision(input, 'system', 'occurrence-1')).rejects.toThrow();
+    expect(await store.snapshot()).toEqual({ notifications: [], total: 0, revision: 0 });
+
+    await rmdir(blockedStorePath);
+    expect(await store.insertOnceWithRevision(input, 'system', 'occurrence-1')).toMatchObject({
+      value: input,
+      revision: 1,
+    });
+  });
+
+  it('persists batch receipt cleanup only for the keys in the request', async () => {
+    const input = { title: 'Reminder', body: 'Send the report' };
+    const stale = ['list-reminder:occurrence-1', 'list-reminder:occurrence-2'];
+    const other = 'other:list-reminder:occurrence-3';
+    const fresh = 'list-reminder:occurrence-4';
+    for (const key of [...stale, other]) {
+      await store.insertOnceWithRevision(input, 'system', key);
+    }
+    const candidates = await store.getDeliveryKeys('list-reminder:');
+    expect(candidates).toEqual(stale);
+    await store.insertOnceWithRevision(input, 'system', fresh);
+    const previousSnapshot = await store.snapshot();
+    const storePath = path.join(tempDir, 'notifications.json');
+    const savedPath = path.join(tempDir, 'previous-notifications.json');
+    await rename(storePath, savedPath);
+    await mkdir(storePath);
+
+    await expect(store.acknowledgeDeliveries(candidates)).rejects.toThrow();
+    expect(await store.getDeliveryKeys('list-reminder:')).toEqual([...stale, fresh]);
+    expect(await store.insertOnceWithRevision(input, 'system', stale[0]!)).toBeNull();
+    expect(await store.snapshot()).toEqual(previousSnapshot);
+
+    await rmdir(storePath);
+    await rename(savedPath, storePath);
+    await store.acknowledgeDeliveries(candidates);
+    await store.acknowledgeDeliveries(candidates);
+    expect(await store.snapshot()).toEqual(previousSnapshot);
+
+    const reloaded = new NotificationsStore(tempDir);
+    expect(await reloaded.getDeliveryKeys('list-reminder:')).toEqual([fresh]);
+    expect(await reloaded.getDeliveryKeys('other:')).toEqual([other]);
   });
 
   it('inserts and lists notifications newest-first', async () => {
