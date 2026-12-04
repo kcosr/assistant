@@ -19,7 +19,9 @@ function delegation(id: string, offset_ms: number) {
 
 function createCall(priorContext?: string) {
   const send = vi.fn();
-  const onTranscript = vi.fn(async () => {});
+  const onTranscript = vi.fn<
+    (role: 'user' | 'assistant', text: string, final: boolean) => Promise<void>
+  >(async () => {});
   const onDelegation = vi.fn(async (_transcript: string, _signal: AbortSignal) => 'The result.');
   const onDelegationError = vi.fn();
   const call = new LiveConversation({
