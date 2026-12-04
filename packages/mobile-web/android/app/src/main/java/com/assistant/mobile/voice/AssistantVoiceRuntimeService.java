@@ -2668,6 +2668,7 @@ public final class AssistantVoiceRuntimeService extends Service {
             config.assistantBaseUrl,
             config.realtimeConversationId,
             config.realtimeListsInstanceId,
+            config.preferredVoiceSessionId,
             config.realtimeMuteOnStart,
             controllerGeneration,
             audioRouter,

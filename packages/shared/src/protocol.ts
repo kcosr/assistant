@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistantTextPhaseSchema, ChatEventTypeSchema } from './chatEvents';
+import { AssistantTextPhaseSchema, ChatEventTypeSchema, ChatTurnSourceSchema } from './chatEvents';
 import { PanelEventEnvelopeSchema } from './panelProtocol';
 
 export const TokenUsageBreakdownSchema = z.object({
@@ -746,7 +746,7 @@ export const ServerTurnSettledMessageSchema = z.object({
   status: TurnSettlementStatusSchema,
   hasSpeakableOutput: z.boolean(),
   turnOriginId: z.string().trim().min(1).max(128).optional(),
-  turnSource: z.literal('scheduled_wakeup').optional(),
+  turnSource: ChatTurnSourceSchema.optional(),
 });
 
 export const ServerAgentCallbackResultMessageSchema = z.object({

@@ -341,7 +341,11 @@ export async function handleTextInputWithChatCompletions(options: {
       ? sessionHub.getAgentRegistry().getAgent(activeAgentId)
       : undefined;
     const { provider: activeProvider } = resolveChatProvider(activeAgent);
-    if (activeProvider === 'pi' && state.piAgentRuntime) {
+    if (
+      activeProvider === 'pi' &&
+      state.piAgentRuntime &&
+      state.activeChatRun.turnSource !== 'live_voice'
+    ) {
       state.piAgentRuntime.agent.steer({
         role: 'user',
         content: text,

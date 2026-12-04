@@ -144,6 +144,7 @@ export interface ChatRunCoreOptions {
   sessionId: string;
   state: LogicalSessionState;
   text: string;
+  promptContext?: string;
   requestId?: string;
   responseId: string;
   agent?: AgentDefinition;
@@ -857,12 +858,13 @@ function toPiAgentMessage(options: {
 async function buildPiAgentContext(options: {
   messages: ChatCompletionMessage[];
   text: string;
+  promptText: string;
   model: Model<Api>;
 }): Promise<{
   contextMessages: AgentMessage[];
   promptMessage: AgentMessage;
 }> {
-  const { messages, text, model } = options;
+  const { messages, text, promptText, model } = options;
   const lastMessage = messages[messages.length - 1];
   const toolNameIndex = buildToolNameIndex(messages);
   const promptSource =
@@ -903,7 +905,10 @@ async function buildPiAgentContext(options: {
       };
   return {
     contextMessages,
-    promptMessage,
+    promptMessage:
+      promptMessage.role === 'user' && promptText !== text
+        ? { ...promptMessage, content: promptText }
+        : promptMessage,
   };
 }
 
@@ -1039,6 +1044,9 @@ export async function runChatCompletionCore(
     log,
   } = options;
 
+  const promptText = options.promptContext
+    ? `${options.promptContext}\n\nCurrent user message:\n${text}`
+    : text;
   const getAgentExchangeIdFn = () => state.activeChatRun?.agentExchangeId;
   const requestIdValue = getRequestId(state, requestId, responseId);
   const requestPayload = createRequestPayload(requestIdValue);
@@ -1136,7 +1144,7 @@ export async function runChatCompletionCore(
     const { text: claudeText, aborted: cliAborted } = await runClaudeCliChat({
       sessionId: resolvedSessionId,
       resumeSession,
-      userText: text,
+      userText: promptText,
       ...(model ? { model } : {}),
       ...(thinking ? { thinking } : {}),
       ...(claudeConfig ? { config: claudeConfig } : {}),
@@ -1265,7 +1273,7 @@ export async function runChatCompletionCore(
     } = await runCodexCliChat({
       ourSessionId: sessionId,
       existingCodexSessionId,
-      userText: text,
+      userText: promptText,
       ...(model ? { model } : {}),
       ...(thinking ? { thinking } : {}),
       ...(codexConfig ? { config: codexConfig } : {}),
@@ -1375,7 +1383,7 @@ export async function runChatCompletionCore(
     const { text: piText, aborted: cliAborted } = await runPiCliChat({
       sessionId,
       ...(resumeSessionId ? { piSessionId: resumeSessionId } : {}),
-      userText: text,
+      userText: promptText,
       ...(model ? { model } : {}),
       ...(thinking ? { thinking } : {}),
       ...(piConfig ? { config: piConfig } : {}),
@@ -1509,6 +1517,7 @@ export async function runChatCompletionCore(
       const context = await buildPiAgentContext({
         messages,
         text,
+        promptText,
         model: agentModel,
       });
       piAgentRuntime.agent.state.messages = context.contextMessages;

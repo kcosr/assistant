@@ -75,21 +75,29 @@ OpenAI TTS requires `OPENAI_API_KEY`.
 
 ### Realtime voice (Android)
 
-Realtime duplex voice reuses the same server-side OpenAI credential as TTS/chat:
+The Android Realtime voice mode uses the provider selected on the agent server. Both providers reuse the server-side OpenAI key.
 
-| Variable                | Default            | Description                                                                                       |
-| ----------------------- | ------------------ | ------------------------------------------------------------------------------------------------- |
-| `OPENAI_API_KEY`        | -                  | **Required** for Realtime. Held only on the agent-server host; never sent to Android/web clients. |
-| `OPENAI_REALTIME_MODEL` | `gpt-realtime-2.1` | Pinned Realtime model id (matches T3).                                                            |
-| `OPENAI_REALTIME_VOICE` | `marin`            | OpenAI Realtime output voice (matches T3 default; female).                                        |
+| Variable                    | Default                   | Description                                                                                                           |
+| --------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `OPENAI_API_KEY`            | —                         | Required OpenAI key on the agent server.                                                                              |
+| `OPENAI_VOICE_PROVIDER`     | `realtime`                | Choose `realtime` or `live` for Android duplex voice.                                                                 |
+| `OPENAI_REALTIME_MODEL`     | `gpt-realtime-2.1`        | Voice model for the Realtime API.                                                                                     |
+| `OPENAI_REALTIME_VOICE`     | `TTS_VOICE`, then `marin` | Output voice for the Realtime API.                                                                                    |
+| `OPENAI_LIVE_MODEL`         | `gpt-live-1.1`            | Voice model for the Live API.                                                                                         |
+| `OPENAI_LIVE_VOICE`         | `marin`                   | Output voice for the Live API.                                                                                        |
+| `OPENAI_LIVE_BACKEND_MODEL` | `openai/gpt-5.6-luna`     | Pi model registry ID in `provider/model` format for standalone Live delegation. Configure credentials for the selected provider. |
 
-**Storage plan:** set `OPENAI_API_KEY` in the agent-server environment (systemd unit, shell profile, or secrets manager that injects env). Do not put the raw key in client apps, Capacitor assets, or committed `config.json`. Optional `${OPENAI_API_KEY}` substitution in `config.json` is fine for other agent fields; Realtime reads the env via `loadEnvConfig()` the same way OpenAI TTS does.
+To use GPT-Live, set `OPENAI_VOICE_PROVIDER=live` and `OPENAI_API_KEY` in the agent-server environment and restart the server. On Android, select **Realtime** in the voice settings and start a call. Keep the key on the server in its environment file or secrets manager.
 
-Capability probe: `GET /api/voice/capabilities` reports `agentRealtime.status` as `ready` or `not-configured`.
+GPT-Live handles the conversation through OpenAI's Live API. On Android, choose a **Voice notification session** in **Voice settings** to use that chat thread for delegation. Assistant reads the saved selection when you start a call. Each delegated request appears in the thread as a user voice message with its transcript. The thread's agent uses its history, model, tools, and permissions. GPT-Live speaks the reply, and the full response is available in the thread. [OpenAI client delegation guide](https://developers.openai.com/api/docs/guides/live-delegation)
+
+With no voice session selected, GPT-Live runs standalone. Assistant sends recent transcript context to the Pi model configured by `OPENAI_LIVE_BACKEND_MODEL`, executes the allowed voice tools, and returns a short result for GPT-Live to say. Assistant checks that model against the Pi registry before starting a standalone call with tools enabled.
+
+`GET /api/voice/capabilities` reports the selected `agentRealtime.provider`, model, voice, and whether the OpenAI key is configured.
 
 #### Realtime tool allowlist (`config.json`)
 
-Realtime tool exposure is **explicit opt-in**. Configure under `voice.realtime`:
+Tool exposure is **explicit opt-in** for OpenAI Realtime and standalone Live calls. Configure it under `voice.realtime`.
 
 ```json
 {
@@ -114,7 +122,7 @@ Realtime tool exposure is **explicit opt-in**. Configure under `voice.realtime`:
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `toolAllowlist` | Glob patterns for tool names available on Realtime sessions. Missing or empty ⇒ **no** tools. Add `interaction_end` to let the voice agent end its call. |
 | `toolDenylist`  | Optional globs removed after allowlist matching.                                                                                                         |
-| `instructions`  | Optional system-instruction override for the Realtime model.                                                                                             |
+| `instructions`  | Optional task instructions for the selected provider. Realtime applies them to the voice model, and standalone Live applies them to the delegated backend model.    |
 
 Text agents use per-agent `toolAllowlist` / `toolDenylist` independently of this block.
 

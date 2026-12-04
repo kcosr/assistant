@@ -2,9 +2,32 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   formatSidebandCloseDetail,
+  hangupOpenAiRealtimeCall,
   SIDEBAND_TCP_KEEPALIVE_INITIAL_DELAY_MS,
   SIDEBAND_WS_PING_INTERVAL_MS,
 } from './openaiRealtime';
+
+describe('hangupOpenAiRealtimeCall', () => {
+  it('uses a bounded best-effort HTTP request', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn().mockRejectedValue(new Error('connection lost'));
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(
+        hangupOpenAiRealtimeCall({ apiKey: 'test-key', providerCallId: 'rtc_test' }),
+      ).resolves.toBeUndefined();
+      expect(timeout).toHaveBeenCalledWith(5_000);
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://api.openai.com/v1/realtime/calls/rtc_test/hangup',
+        expect.objectContaining({ method: 'POST', signal: controller.signal }),
+      );
+    } finally {
+      timeout.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 describe('sideband keepalive constants', () => {
   it('uses a one-minute WS ping interval (under multi-minute NAT idle timeouts)', () => {

@@ -188,7 +188,7 @@ export async function startServer(
         ...(scheduledSessionService ? { scheduledSessionService } : {}),
         ...(searchService ? { searchService } : {}),
       }),
-      // Explicit opt-in: missing voice.realtime.toolAllowlist => no realtime tools.
+      // Realtime and standalone Live calls use this explicit tool allowlist.
       ...(voiceRealtime?.toolAllowlist ? { toolAllowlist: voiceRealtime.toolAllowlist } : {}),
       ...(voiceRealtime?.toolDenylist ? { toolDenylist: voiceRealtime.toolDenylist } : {}),
       ...(voiceRealtime?.instructions ? { instructions: voiceRealtime.instructions } : {}),
@@ -274,7 +274,9 @@ export async function startServer(
       gitVersioningService.shutdown();
     }
     scheduledSessionService?.shutdown();
-    voiceService.shutdown();
+    void voiceService.shutdown().catch((error) => {
+      console.warn('[voice] shutdown failed', error);
+    });
   };
 
   process.once('SIGINT', shutdownHandler);

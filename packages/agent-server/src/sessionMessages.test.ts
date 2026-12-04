@@ -115,6 +115,7 @@ describe('startSessionMessage', () => {
   const turnMetadataCases = [
     { turnOriginId: 'android-process-1' },
     { turnSource: 'scheduled_wakeup' as const },
+    { liveVoice: true as const },
   ];
 
   it.each(turnMetadataCases)('passes headless context and metadata %j', async (turnMetadata) => {
@@ -143,6 +144,7 @@ describe('startSessionMessage', () => {
       displayName: 'Assistant',
       description: 'Test',
       toolAllowlist: ['scheduled_sessions_*'],
+      bangCommandEnabled: true,
     };
 
     const sessionHub: SessionHub = {
@@ -175,14 +177,18 @@ describe('startSessionMessage', () => {
       responseId: 'response-1',
     } as never);
 
+    const isLive = 'liveVoice' in turnMetadata;
+    const controller = new AbortController();
+    const promptContext = 'Earlier voice context';
     await startSessionMessage({
       input: {
         sessionId: summary.sessionId,
-        content: 'hello',
+        content: isLive ? '!echo hello' : 'hello',
         mode: 'sync',
         timeoutSeconds: 1,
-        ...turnMetadata,
+        ...(isLive ? { inputType: 'audio', durationMs: 300 } : turnMetadata),
       },
+      ...(isLive ? { liveVoice: { signal: controller.signal, promptContext } } : {}),
       sessionIndex,
       sessionHub,
       toolHost: {} as ToolHost,
@@ -215,6 +221,21 @@ describe('startSessionMessage', () => {
     });
 
     expect(resolveAgentToolExposureForHost).toHaveBeenCalledTimes(1);
-    expect(processUserMessage).toHaveBeenCalledWith(expect.objectContaining(turnMetadata));
+    if (isLive) {
+      expect(processUserMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: '!echo hello',
+          turnSource: 'live_voice',
+          promptContext,
+          userInput: { type: 'audio', durationMs: 300 },
+        }),
+      );
+      controller.abort('call ended');
+      expect(vi.mocked(processUserMessage).mock.calls[0]?.[0].externalAbortSignal?.reason).toBe(
+        'call ended',
+      );
+    } else {
+      expect(processUserMessage).toHaveBeenCalledWith(expect.objectContaining(turnMetadata));
+    }
   });
 });

@@ -36,6 +36,9 @@ export type ChatEventType = z.infer<typeof ChatEventTypeSchema>;
 export const TurnStartTriggerSchema = z.enum(['user', 'callback', 'system']);
 export type TurnStartTrigger = z.infer<typeof TurnStartTriggerSchema>;
 
+export const ChatTurnSourceSchema = z.enum(['scheduled_wakeup', 'live_voice']);
+export type ChatTurnSource = z.infer<typeof ChatTurnSourceSchema>;
+
 export const InterruptReasonSchema = z.enum(['user_cancel', 'timeout', 'error']);
 export type InterruptReason = z.infer<typeof InterruptReasonSchema>;
 
@@ -68,7 +71,7 @@ export const AssistantDonePayloadSchema = z.object({
   textSignature: z.string().optional(),
   interrupted: z.boolean().optional(),
   turnOriginId: z.string().trim().min(1).max(128).optional(),
-  turnSource: z.literal('scheduled_wakeup').optional(),
+  turnSource: ChatTurnSourceSchema.optional(),
 });
 export type AssistantDonePayload = z.infer<typeof AssistantDonePayloadSchema>;
 

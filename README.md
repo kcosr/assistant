@@ -35,6 +35,7 @@ In-process chat uses the Earendil Pi SDK for model access, tool execution, and s
 - **Voice input** using browser-based speech recognition (Web Speech API)
 - **Voice output** via OpenAI TTS or ElevenLabs streaming TTS (optional)
 - **Android Thread voice** via [openai-speech-server](https://github.com/kcosr/openai-speech-server) for authenticated local Parakeet/Kokoro speech, with native token storage and model selection ([setup](packages/mobile-web/README.md#native-voice-runtime))
+- **Android duplex voice** via OpenAI Realtime or GPT-Live, with configurable access to Assistant tools ([setup](docs/CONFIG.md#realtime-voice-android))
 - **CLI agent integrations** (Claude, Codex, Pi) alongside built-in providers
 - **Scheduled sessions** for cron-driven CLI runs
 - **Panel plugins** for lists, notes, and custom workflows

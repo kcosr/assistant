@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import type {
   ChatEvent,
+  ChatTurnSource,
   ServerMessage,
   ServerMessageDequeuedMessage,
   ServerMessageQueuedMessage,
@@ -81,7 +82,7 @@ export interface LogicalSessionState {
          * Used by that client to admit only its own automatic voice responses.
          */
         turnOriginId?: string;
-        turnSource?: 'scheduled_wakeup';
+        turnSource?: ChatTurnSource;
         responseId: string;
         abortController: AbortController;
         ttsSession?: TtsStreamingSession;

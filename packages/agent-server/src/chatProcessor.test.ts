@@ -492,14 +492,17 @@ describe('processUserMessage stream event emission', () => {
     );
   });
 
-  it('emits user_audio events for spoken submits while keeping user text in model state', async () => {
+  it.each(['thread', 'live'] as const)('persists spoken %s submits as user audio', async (mode) => {
+    const isLive = mode === 'live';
+    const promptContext = 'Earlier voice transcript for context only';
     vi.mocked(resolvePiSdkModel).mockResolvedValue({
       model: { id: 'gpt-4o-mini', provider: 'openai', api: 'openai' } as never,
       providerId: 'openai',
       modelId: 'gpt-4o-mini',
     });
 
-    vi.mocked(runPiSdkChatCompletionIteration).mockImplementationOnce(async () => {
+    vi.mocked(runPiSdkChatCompletionIteration).mockImplementationOnce(async (options) => {
+      await options.onDeltaText?.('Heard you', 'Heard you');
       return {
         text: 'Heard you',
         toolCalls: [],
@@ -570,6 +573,7 @@ describe('processUserMessage stream event emission', () => {
       sessionId: 's1',
       state,
       text: '  spoken transcript  ',
+      ...(isLive ? { turnSource: 'live_voice', promptContext } : {}),
       userInput: {
         type: 'audio',
         durationMs: 4200,
@@ -639,6 +643,29 @@ describe('processUserMessage stream event emission', () => {
       role: 'user',
       content: 'spoken transcript',
     });
+    expect(mockPiAgentPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: expect.objectContaining({
+          role: 'user',
+          content: isLive
+            ? `${promptContext}\n\nCurrent user message:\nspoken transcript`
+            : 'spoken transcript',
+        }),
+      }),
+    );
+    if (isLive) {
+      expect(events.find((event) => event.type === 'assistant_done')?.payload).toMatchObject({
+        text: 'Heard you',
+        turnSource: 'live_voice',
+      });
+      expect(broadcast).toContainEqual(
+        expect.objectContaining({
+          type: 'turn_settled',
+          turnSource: 'live_voice',
+        }),
+      );
+      expect(publishFinalResponseNotification).not.toHaveBeenCalled();
+    }
   });
 
   it('throws when the pi tool iteration limit is reached', async () => {

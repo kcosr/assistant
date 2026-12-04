@@ -200,8 +200,13 @@ export async function startSessionMessage(options: {
   eventStore?: EventStore;
   scheduledSessionService?: ScheduledSessionService;
   searchService?: SearchService;
+  liveVoice?: { signal: AbortSignal; promptContext: string };
 }): Promise<SessionMessageStartResult> {
-  const { input, sessionIndex, sessionHub, toolHost, envConfig, eventStore } = options;
+  const { input, sessionIndex, sessionHub, toolHost, envConfig, eventStore, liveVoice } = options;
+  liveVoice?.signal.throwIfAborted();
+  if (liveVoice && input.mode !== 'sync') {
+    throw new Error('Live voice requires a synchronous thread turn');
+  }
 
   let content = input.content;
   if (!content.trim()) {
@@ -213,7 +218,10 @@ export async function startSessionMessage(options: {
   const bangSummary = await requireSessionSummary(sessionIndex, input.sessionId);
   const bangAgentId = bangSummary.agentId;
   const bangAgent = bangAgentId ? bangAgentRegistry.getAgent(bangAgentId) : undefined;
-  const bangEnabled = bangAgent?.bangCommandEnabled === true;
+  if (liveVoice && (!bangAgent || bangAgent.type === 'external')) {
+    throw new ToolError('invalid_arguments', 'Choose a chat thread for Live voice delegation');
+  }
+  const bangEnabled = !liveVoice && bangAgent?.bangCommandEnabled === true;
 
   const bangResult = detectBangCommand(content.trim());
   if (bangEnabled && bangResult.isBang) {
@@ -305,6 +313,7 @@ export async function startSessionMessage(options: {
     created: false,
   };
 
+  liveVoice?.signal.throwIfAborted();
   if (isSessionBusy(state)) {
     return {
       response: {
@@ -350,6 +359,9 @@ export async function startSessionMessage(options: {
   if (input.mode === 'sync') {
     const timeoutMs = input.timeoutSeconds * 1000;
     const timeoutController = new AbortController();
+    const signal = liveVoice
+      ? AbortSignal.any([timeoutController.signal, liveVoice.signal])
+      : timeoutController.signal;
     const timeoutId = setTimeout(() => timeoutController.abort('timeout'), timeoutMs);
     const timeoutPromise = new Promise<{ kind: 'timeout' }>((resolve) => {
       if (timeoutController.signal.aborted) {
@@ -367,7 +379,11 @@ export async function startSessionMessage(options: {
         state,
         text: content,
         ...(input.turnOriginId ? { turnOriginId: input.turnOriginId } : {}),
-        ...(input.turnSource ? { turnSource: input.turnSource } : {}),
+        ...(liveVoice
+          ? { turnSource: 'live_voice' as const, promptContext: liveVoice.promptContext }
+          : input.turnSource
+            ? { turnSource: input.turnSource }
+            : {}),
         sessionHub,
         envConfig,
         chatCompletionTools: chatTools,
@@ -379,7 +395,7 @@ export async function startSessionMessage(options: {
         ttsBackendFactory: null,
         ...(spokenUserInput ? { userInput: spokenUserInput } : {}),
         ...(eventStore ? { eventStore } : {}),
-        externalAbortSignal: timeoutController.signal,
+        externalAbortSignal: signal,
       });
       const winner = await Promise.race([
         processPromise.then(

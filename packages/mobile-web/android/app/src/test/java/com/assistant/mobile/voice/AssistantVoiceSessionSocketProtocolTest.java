@@ -2,11 +2,34 @@ package com.assistant.mobile.voice;
 
 import org.junit.Test;
 
-import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 public final class AssistantVoiceSessionSocketProtocolTest {
+    @Test
+    public void liveVoiceReplySkipsNativePlaybackAndAutoListen() {
+        assertNull(AssistantVoiceSessionSocketProtocol.parsePlaybackMessage(
+            "{\"type\":\"transcript_event\",\"event\":{"
+                + "\"eventId\":\"event-1\",\"sessionId\":\"thread-1\","
+                + "\"requestId\":\"request-1\",\"responseId\":\"response-1\","
+                + "\"chatEventType\":\"assistant_done\",\"payload\":{"
+                + "\"phase\":\"final_answer\",\"text\":\"Spoken by Live\","
+                + "\"turnSource\":\"live_voice\"}}}"
+        ));
+        AssistantVoiceTurnSettledEvent settled = AssistantVoiceTurnSettledEvent.parse(
+            "{\"type\":\"turn_settled\",\"sessionId\":\"thread-1\","
+                + "\"requestId\":\"request-1\",\"responseId\":\"response-1\","
+                + "\"status\":\"completed\",\"hasSpeakableOutput\":false,"
+                + "\"turnOriginId\":\"this-device\",\"turnSource\":\"live_voice\"}"
+        );
+        assertNotNull(settled);
+        assertFalse(AssistantVoiceInteractionRules.shouldAutoListenForSettledTurn(
+            true, true, "this-device", settled, false, false
+        ));
+    }
+
     @Test
     public void buildHelloMessageIncludesSelectedSessionSubscription() {
         String payload = AssistantVoiceSessionSocketProtocol.buildHelloMessage(
