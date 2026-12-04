@@ -85,19 +85,19 @@ The Android Realtime voice mode uses the provider selected on the agent server. 
 | `OPENAI_REALTIME_VOICE`     | `TTS_VOICE`, then `marin` | Output voice for the Realtime API.                                                                                    |
 | `OPENAI_LIVE_MODEL`         | `gpt-live-1.1`            | Voice model for the Live API.                                                                                         |
 | `OPENAI_LIVE_VOICE`         | `marin`                   | Output voice for the Live API.                                                                                        |
-| `OPENAI_LIVE_BACKEND_MODEL` | `openai/gpt-5.6-luna`     | Pi model registry ID in `provider/model` format for delegated tasks. Configure credentials for the selected provider. |
+| `OPENAI_LIVE_BACKEND_MODEL` | `openai/gpt-5.6-luna`     | Pi model registry ID in `provider/model` format for standalone Live delegation. Configure credentials for the selected provider. |
 
 To use GPT-Live, set `OPENAI_VOICE_PROVIDER=live` and `OPENAI_API_KEY` in the agent-server environment and restart the server. On Android, select **Realtime** in the voice settings and start a call. Keep the key on the server in its environment file or secrets manager.
 
-GPT-Live handles the conversation through OpenAI's Live API. When it delegates a task, Assistant sends recent transcript context to the selected Pi backend model. Assistant executes the allowed tools on the server and sends a short result back for GPT-Live to say. Set `OPENAI_LIVE_BACKEND_MODEL` to choose the model and provider that receive that context. [OpenAI client delegation guide](https://developers.openai.com/api/docs/guides/live-delegation)
+GPT-Live handles the conversation through OpenAI's Live API. On Android, choose a **Voice notification session** in **Voice settings** to use that chat thread for delegation. Assistant reads the saved selection when you start a call. Each delegated request appears in the thread as a user voice message with its transcript. The thread's agent uses its history, model, tools, and permissions. GPT-Live speaks the reply, and the full response is available in the thread. [OpenAI client delegation guide](https://developers.openai.com/api/docs/guides/live-delegation)
 
-For Live calls with tools enabled, Assistant checks the configured backend model against the Pi registry before starting the call.
+With no voice session selected, GPT-Live runs standalone. Assistant sends recent transcript context to the Pi model configured by `OPENAI_LIVE_BACKEND_MODEL`, executes the allowed voice tools, and returns a short result for GPT-Live to say. Assistant checks that model against the Pi registry before starting a standalone call with tools enabled.
 
 `GET /api/voice/capabilities` reports the selected `agentRealtime.provider`, model, voice, and whether the OpenAI key is configured.
 
 #### Realtime tool allowlist (`config.json`)
 
-Tool exposure is **explicit opt-in** for both providers. Configure under `voice.realtime`:
+Tool exposure is **explicit opt-in** for OpenAI Realtime and standalone Live calls. Configure it under `voice.realtime`.
 
 ```json
 {
@@ -122,7 +122,7 @@ Tool exposure is **explicit opt-in** for both providers. Configure under `voice.
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `toolAllowlist` | Glob patterns for tool names available on Realtime sessions. Missing or empty ⇒ **no** tools. Add `interaction_end` to let the voice agent end its call. |
 | `toolDenylist`  | Optional globs removed after allowlist matching.                                                                                                         |
-| `instructions`  | Optional task instructions for the selected provider. Realtime applies them to the voice model, and Live applies them to the delegated backend model.    |
+| `instructions`  | Optional task instructions for the selected provider. Realtime applies them to the voice model, and standalone Live applies them to the delegated backend model.    |
 
 Text agents use per-agent `toolAllowlist` / `toolDenylist` independently of this block.
 

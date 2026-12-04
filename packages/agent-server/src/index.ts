@@ -188,7 +188,7 @@ export async function startServer(
         ...(scheduledSessionService ? { scheduledSessionService } : {}),
         ...(searchService ? { searchService } : {}),
       }),
-      // Both voice providers use the same explicit tool allowlist.
+      // Realtime and standalone Live calls use this explicit tool allowlist.
       ...(voiceRealtime?.toolAllowlist ? { toolAllowlist: voiceRealtime.toolAllowlist } : {}),
       ...(voiceRealtime?.toolDenylist ? { toolDenylist: voiceRealtime.toolDenylist } : {}),
       ...(voiceRealtime?.instructions ? { instructions: voiceRealtime.instructions } : {}),

@@ -45,6 +45,7 @@ export interface VoiceSessionRecord {
   state: VoiceSessionState;
   muted: boolean;
   listsInstanceId: string;
+  delegationSessionId?: string;
   providerCallId: string | null;
   lastError: string | null;
   sequence: number;

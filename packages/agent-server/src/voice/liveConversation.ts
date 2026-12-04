@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 const TRANSCRIPT_PAUSE_MS = 1_000;
+const SHORT_INTERJECTION_MS = 400;
 const DELEGATION_SETTLE_MS = 500;
 const TRANSCRIPT_WAIT_MS = 2_000;
 const MAX_DELEGATION_SPEECH_LAG_MS = 1_500;
@@ -32,11 +33,18 @@ interface Delegation {
   receivedAtMs: number;
 }
 
+export interface LiveDelegationRequest {
+  text: string;
+  context: string;
+  durationMs: number;
+}
+
 interface LiveConversationOptions {
   priorContext?: string;
+  suppressAcknowledgements?: boolean;
   send: (event: Record<string, unknown>) => void;
   onTranscript: (role: TranscriptRole, text: string, final: boolean) => Promise<void>;
-  onDelegation: (transcript: string, signal: AbortSignal) => Promise<string>;
+  onDelegation: (request: LiveDelegationRequest, signal: AbortSignal) => Promise<string>;
   onDelegationError: (error: unknown) => void;
 }
 
@@ -59,9 +67,14 @@ function joinsTranscript(
   next: TranscriptFragment,
   other: TranscriptFragment | undefined,
 ): boolean {
+  const unfinishedInterjection =
+    other?.role === 'assistant' &&
+    other.endMs - other.startMs <= SHORT_INTERJECTION_MS &&
+    !/[.!?]\s*$/.test(other.text);
   // Treat a completed interruption as a turn boundary even when the speakers overlapped.
   const speakerChanged =
     other &&
+    !unfinishedInterjection &&
     ((other.startMs >= previous.endMs && other.startMs < next.startMs) ||
       (other.startMs > previous.startMs &&
         other.endMs > previous.endMs &&
@@ -227,11 +240,14 @@ export class LiveConversation {
     if (target !== 'client' || typeof id !== 'string' || !id.trim()) return;
     if (!rememberId(this.delegationIds, id)) return;
     if (this.pendingDelegations.length >= MAX_PENDING_DELEGATIONS) {
-      this.reply(
+      this.sendDelegationUpdate(
         id,
         'I am still working on earlier requests. Please repeat this request in a moment.',
       );
       return;
+    }
+    if (this.options.suppressAcknowledgements) {
+      this.sendDelegationUpdate(id, '', 'session.thinking.append');
     }
     this.pendingDelegations.push({ id, offsetMs, receivedAtMs: Date.now() });
     this.scheduleDelegation();
@@ -301,11 +317,11 @@ export class LiveConversation {
 
   private async runDelegation(id: string, request: TranscriptFragment | undefined): Promise<void> {
     if (!request) {
-      this.reply(id, 'I did not catch the request. Could you repeat it?');
+      this.sendDelegationUpdate(id, 'I did not catch the request. Could you repeat it?');
       return;
     }
     if (request.truncated || request.text.length > MAX_SEGMENT_CHARS) {
-      this.reply(id, 'Could you repeat the request more briefly?');
+      this.sendDelegationUpdate(id, 'Could you repeat the request more briefly?');
       return;
     }
 
@@ -320,25 +336,35 @@ export class LiveConversation {
       .filter(Boolean)
       .join('\n')
       .slice(-MAX_CONTEXT_CHARS);
-    const transcript = [
-      ...(context ? [`Earlier conversation context:\n${context}`] : []),
-      `Current user request:\n${request.text.trim()}`,
-    ].join('\n\n');
     try {
-      const result = await this.options.onDelegation(transcript, this.lifetime.signal);
-      this.reply(id, result.trim() || 'I could not complete the request. Please try again.');
+      const result = await this.options.onDelegation(
+        {
+          text: request.text.trim(),
+          context,
+          durationMs: request.endMs - request.startMs,
+        },
+        this.lifetime.signal,
+      );
+      this.sendDelegationUpdate(
+        id,
+        result.trim() || 'I could not complete the request. Please try again.',
+      );
     } catch (error) {
       if (this.lifetime.signal.aborted) return;
       this.options.onDelegationError(error);
-      this.reply(id, 'I could not complete the request. Please try again.');
+      this.sendDelegationUpdate(id, 'I could not complete the request. Please try again.');
     }
   }
 
-  private reply(id: string, content: string): void {
+  private sendDelegationUpdate(
+    id: string,
+    content: string,
+    type: 'session.commentary.append' | 'session.thinking.append' = 'session.commentary.append',
+  ): void {
     if (this.lifetime.signal.aborted) return;
     try {
       this.options.send({
-        type: 'session.commentary.append',
+        type,
         event_id: randomUUID(),
         delegation_id: id,
         content,

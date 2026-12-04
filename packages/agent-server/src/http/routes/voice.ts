@@ -1,7 +1,9 @@
 import type { HttpRouteHandler } from '../types';
 import type { VoiceService } from '../../voice/service';
 
-export function createVoiceRouteHandler(getVoiceService: () => VoiceService | null): HttpRouteHandler {
+export function createVoiceRouteHandler(
+  getVoiceService: () => VoiceService | null,
+): HttpRouteHandler {
   return async (context, req, _res, url, segments, helpers) => {
     if (segments.length < 2 || segments[0] !== 'api' || segments[1] !== 'voice') {
       return false;
@@ -60,6 +62,14 @@ export function createVoiceRouteHandler(getVoiceService: () => VoiceService | nu
     if (segments.length === 3 && segments[2] === 'sessions' && req.method === 'POST') {
       try {
         const body = (await helpers.readJsonBody()) ?? {};
+        const delegationSessionId = body['delegationSessionId'];
+        if (
+          delegationSessionId !== undefined &&
+          (typeof delegationSessionId !== 'string' || !delegationSessionId.trim())
+        ) {
+          helpers.sendJson(400, { error: 'delegationSessionId must be a non-empty thread ID' });
+          return true;
+        }
         const result = await voice.createSession({
           ...(typeof body['conversationId'] === 'string'
             ? { conversationId: body['conversationId'] }
@@ -67,12 +77,16 @@ export function createVoiceRouteHandler(getVoiceService: () => VoiceService | nu
           ...(typeof body['listsInstanceId'] === 'string'
             ? { listsInstanceId: body['listsInstanceId'] }
             : {}),
+          ...(delegationSessionId ? { delegationSessionId } : {}),
         });
         helpers.sendJson(200, {
           conversationId: result.conversationId,
           sessionId: result.session.id,
           state: result.session.state,
           listsInstanceId: result.session.listsInstanceId,
+          ...(result.session.delegationSessionId
+            ? { delegationSessionId: result.session.delegationSessionId }
+            : {}),
         });
       } catch (error) {
         helpers.sendJson(400, {

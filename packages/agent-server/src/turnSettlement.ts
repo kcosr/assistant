@@ -1,4 +1,9 @@
-import type { ChatEvent, ServerTurnSettledMessage, TurnSettlementStatus } from '@assistant/shared';
+import type {
+  ChatEvent,
+  ChatTurnSource,
+  ServerTurnSettledMessage,
+  TurnSettlementStatus,
+} from '@assistant/shared';
 
 import type { LogicalSessionState, SessionHub } from './sessionHub';
 
@@ -8,7 +13,7 @@ export interface TurnSettlementCandidate {
   status: TurnSettlementStatus;
   hasSpeakableOutput: boolean;
   turnOriginId?: string;
-  turnSource?: 'scheduled_wakeup';
+  turnSource?: ChatTurnSource;
 }
 
 export function hasSpeakableAssistantOutput(events: readonly ChatEvent[]): boolean {

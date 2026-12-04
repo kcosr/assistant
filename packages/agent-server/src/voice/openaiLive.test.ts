@@ -44,7 +44,7 @@ afterEach(() => {
 });
 
 describe('negotiateOpenAiLiveSession', () => {
-  it('posts a client-delegated WebRTC session with role-aware history', async () => {
+  it('posts a client-delegated WebRTC session with delayed acknowledgment and role-aware history', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       Response.json(
         {
@@ -60,6 +60,7 @@ describe('negotiateOpenAiLiveSession', () => {
         ...createSessionOptions,
         session: {
           ...createSessionOptions.session,
+          acknowledgementDelayMs: 800,
           input: [
             { role: 'user', text: 'Add milk to my list.' },
             { role: 'assistant', text: 'Which list?' },
@@ -85,7 +86,7 @@ describe('negotiateOpenAiLiveSession', () => {
         model: 'gpt-live-1.1',
         instructions: 'Delegate list updates.',
         audio: { output: { voice: 'marin' } },
-        delegation: { type: 'client' },
+        delegation: { type: 'client', acknowledgement_delay_ms: 800 },
         client: {
           data_channel: { allowed_client_events: [], allowed_server_events: [] },
         },

@@ -6,7 +6,7 @@ import type {
   ServerUserAudioMessage,
   ServerUserMessageMessage,
 } from '@assistant/shared';
-import type { ChatEvent, TurnStartTrigger } from '@assistant/shared';
+import type { ChatEvent, ChatTurnSource, TurnStartTrigger } from '@assistant/shared';
 
 import type {
   ChatCompletionMessage,
@@ -59,7 +59,7 @@ function buildAssistantDoneEvents(options: {
   fullText: string;
   piSdkMessage: PiSdkMessage | undefined;
   turnOriginId?: string;
-  turnSource?: 'scheduled_wakeup';
+  turnSource?: ChatTurnSource;
 }): ChatEvent[] {
   const { sessionId, turnId, responseId, fullText, piSdkMessage, turnOriginId, turnSource } =
     options;
@@ -171,10 +171,12 @@ export interface ChatProcessorOptions {
   sessionId: string;
   state: LogicalSessionState;
   text: string;
+  /** Additional model context for this turn, separate from the user message in history. */
+  promptContext?: string;
   requestId?: string;
   responseId?: string;
   turnOriginId?: string;
-  turnSource?: 'scheduled_wakeup';
+  turnSource?: ChatTurnSource;
   sessionHub: SessionHub;
   envConfig: EnvConfig;
   chatCompletionTools: unknown[];
@@ -272,6 +274,7 @@ export async function processUserMessage(
     externalAbortSignal,
   } = options;
 
+  externalAbortSignal?.throwIfAborted();
   const trimmedText = text.trim();
   if (!trimmedText) {
     throw new Error('Text input must not be empty');
@@ -296,6 +299,7 @@ export async function processUserMessage(
       log,
     });
   }
+  externalAbortSignal?.throwIfAborted();
 
   // Emit ChatEvents unless logType is 'none'. 'callback' emits events but skips user_message.
   const logType = agentMessageContext?.logType;
@@ -551,7 +555,7 @@ export async function processUserMessage(
       callbackBaseUrl: external.callbackBaseUrl,
       sessionId,
       ...(turnOriginId ? { turnOriginId } : {}),
-      ...(turnSource ? { turnSource } : {}),
+      ...(turnSource === 'scheduled_wakeup' ? { turnSource } : {}),
     });
 
     await postExternalUserInput({
@@ -653,6 +657,7 @@ export async function processUserMessage(
       sessionId,
       state,
       text: trimmedText,
+      ...(options.promptContext ? { promptContext: options.promptContext } : {}),
       requestId,
       responseId,
       provider: chatProvider,
@@ -735,6 +740,10 @@ export async function processUserMessage(
 
     fullText = runResult.fullText;
     thinkingText = runResult.thinkingText;
+    const visibleAssistant = resolveVisibleAssistantText({
+      fullText,
+      ...(runResult.piSdkMessage ? { piSdkMessage: runResult.piSdkMessage } : {}),
+    });
 
     const shouldLogAssistant =
       !abortSignal.aborted && (fullText.length > 0 || thinkingText.length > 0);
@@ -742,11 +751,6 @@ export async function processUserMessage(
     if (shouldLogAssistant) {
       const active = state.activeChatRun;
       const ttsSessionForRun = active?.ttsSession;
-      const visibleAssistant = resolveVisibleAssistantText({
-        fullText,
-        ...(runResult.piSdkMessage ? { piSdkMessage: runResult.piSdkMessage } : {}),
-      });
-
       const doneMessage: ServerTextDoneMessage = {
         type: 'text_done',
         responseId,
@@ -831,15 +835,17 @@ export async function processUserMessage(
       } catch {
         // Session-activity persistence is best-effort; use pre-bump summary.
       }
-      void publishFinalResponseNotification({
-        sessionId,
-        responseId,
-        text: visibleAssistant.text,
-        sessionHub,
-        summary: notificationSummary,
-        ...(turnOriginId ? { turnOriginId } : {}),
-        ...(turnSource ? { turnSource } : {}),
-      });
+      if (turnSource !== 'live_voice') {
+        void publishFinalResponseNotification({
+          sessionId,
+          responseId,
+          text: visibleAssistant.text,
+          sessionHub,
+          summary: notificationSummary,
+          ...(turnOriginId ? { turnOriginId } : {}),
+          ...(turnSource ? { turnSource } : {}),
+        });
+      }
       const assistantTimestampMs =
         (runResult.piSdkMessage &&
         runResult.piSdkMessage.role === 'assistant' &&
@@ -934,6 +940,9 @@ export async function processUserMessage(
     const durationMs = Date.now() - startTime;
 
     let responseText = fullText;
+    if (turnSource === 'live_voice') {
+      responseText = visibleAssistant.phase === 'commentary' ? '' : visibleAssistant.text;
+    }
     let truncated = false;
     const maxBytes = 10_000;
     const byteLength = Buffer.byteLength(responseText, 'utf8');

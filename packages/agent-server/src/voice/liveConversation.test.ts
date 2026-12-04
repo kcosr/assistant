@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { LiveConversation } from './liveConversation';
+import { LiveConversation, type LiveDelegationRequest } from './liveConversation';
 
 function transcript(
   role: 'user' | 'assistant',
@@ -22,7 +22,9 @@ function createCall(priorContext?: string) {
   const onTranscript = vi.fn<
     (role: 'user' | 'assistant', text: string, final: boolean) => Promise<void>
   >(async () => {});
-  const onDelegation = vi.fn(async (_transcript: string, _signal: AbortSignal) => 'The result.');
+  const onDelegation = vi.fn(
+    async (_request: LiveDelegationRequest, _signal: AbortSignal) => 'The result.',
+  );
   const onDelegationError = vi.fn();
   const call = new LiveConversation({
     ...(priorContext ? { priorContext } : {}),
@@ -74,15 +76,15 @@ describe('LiveConversation', () => {
 
     expect(onDelegation).toHaveBeenCalledTimes(1);
     expect(onDelegation).toHaveBeenCalledWith(
-      [
-        'Earlier conversation context:',
-        'Assistant: We were discussing your list.',
-        'User: Earlier speech.',
-        'Assistant: What did you want to check?',
-        '',
-        'Current user request:',
-        'How many items are left?',
-      ].join('\n'),
+      {
+        text: 'How many items are left?',
+        context: [
+          'Assistant: We were discussing your list.',
+          'User: Earlier speech.',
+          'Assistant: What did you want to check?',
+        ].join('\n'),
+        durationMs: 1250,
+      },
       expect.any(AbortSignal),
     );
     expect(send).toHaveBeenCalledTimes(1);
@@ -131,7 +133,7 @@ describe('LiveConversation', () => {
     call.handleEvent(transcript('user', 'Check the list.', 1_600, 1_900));
     await vi.advanceTimersByTimeAsync(500);
     expect(onDelegation).toHaveBeenCalledWith(
-      expect.stringContaining('Current user request:\nCheck the list.'),
+      expect.objectContaining({ text: 'Check the list.' }),
       expect.any(AbortSignal),
     );
     await call.close();
@@ -145,7 +147,7 @@ describe('LiveConversation', () => {
     await vi.advanceTimersByTimeAsync(600);
 
     expect(onDelegation).toHaveBeenCalledWith(
-      'Current user request:\nCheck the list.',
+      { text: 'Check the list.', context: '', durationMs: 700 },
       expect.any(AbortSignal),
     );
     await call.close();
@@ -164,14 +166,11 @@ describe('LiveConversation', () => {
 
     expect(onDelegation).toHaveBeenCalledTimes(1);
     expect(onDelegation).toHaveBeenCalledWith(
-      [
-        'Earlier conversation context:',
-        'User: Delete my groceries list.',
-        'Assistant: Weekly or monthly?',
-        '',
-        'Current user request:',
-        'Monthly.',
-      ].join('\n'),
+      {
+        text: 'Monthly.',
+        context: 'User: Delete my groceries list.\nAssistant: Weekly or monthly?',
+        durationMs: 300,
+      },
       expect.any(AbortSignal),
     );
     await call.close();
@@ -209,15 +208,15 @@ describe('LiveConversation', () => {
 
     expect(onDelegation).toHaveBeenCalledTimes(1);
     expect(onDelegation).toHaveBeenCalledWith(
-      [
-        'Earlier conversation context:',
-        'Assistant: Your lists are weekly',
-        'User: Delete my groceries list.',
-        'Assistant: Weekly or monthly?',
-        '',
-        'Current user request:',
-        'Monthly.',
-      ].join('\n'),
+      {
+        text: 'Monthly.',
+        context: [
+          'Assistant: Your lists are weekly',
+          'User: Delete my groceries list.',
+          'Assistant: Weekly or monthly?',
+        ].join('\n'),
+        durationMs: 300,
+      },
       expect.any(AbortSignal),
     );
     await call.close();
@@ -233,12 +232,32 @@ describe('LiveConversation', () => {
     await vi.advanceTimersByTimeAsync(500);
 
     expect(onDelegation).toHaveBeenCalledWith(
-      expect.stringContaining('Current user request:\nDo not delete my list.'),
+      expect.objectContaining({ text: 'Do not delete my list.' }),
       expect.any(AbortSignal),
     );
     await call.close();
     expect(onTranscript.mock.calls.filter(([role]) => role === 'user')).toEqual([
       ['user', 'Do not delete my list.', true],
+    ]);
+  });
+
+  it('keeps a single caller request across an unfinished Live interjection', async () => {
+    const { call, onDelegation, onTranscript } = createCall();
+    call.handleEvent(transcript('user', 'What color is the Cedar Warehouse', 100, 1_200));
+    call.handleEvent(transcript('assistant', ' I’m', 1_250, 1_450));
+    call.handleEvent(transcript('user', ' label?', 1_500, 1_700));
+    call.handleEvent(transcript('user', ' Please look it up.', 2_300, 3_000));
+    call.handleEvent(delegation('lookup', 3_100));
+    await vi.advanceTimersByTimeAsync(600);
+
+    const text = 'What color is the Cedar Warehouse label? Please look it up.';
+    expect(onDelegation).toHaveBeenCalledWith(
+      expect.objectContaining({ text, durationMs: 2900 }),
+      expect.any(AbortSignal),
+    );
+    await call.close();
+    expect(onTranscript.mock.calls.filter(([role]) => role === 'user')).toEqual([
+      ['user', text, true],
     ]);
   });
 
@@ -290,11 +309,11 @@ describe('LiveConversation', () => {
     await vi.advanceTimersByTimeAsync(600);
 
     expect(onDelegation).toHaveBeenCalledWith(
-      expect.stringContaining('User: My list is called Groceries.'),
+      expect.objectContaining({
+        text: 'How many items are in it?',
+        context: expect.stringContaining('User: My list is called Groceries.'),
+      }),
       expect.any(AbortSignal),
-    );
-    expect(onDelegation.mock.calls[0]?.[0]).toContain(
-      'Current user request:\nHow many items are in it?',
     );
     await call.close();
   });

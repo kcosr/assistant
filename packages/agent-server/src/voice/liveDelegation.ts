@@ -12,7 +12,7 @@ const MAX_TOOL_CALLS = 8;
 // the token count when the backend and voice models use different tokenizers.
 const MAX_COMMENTARY_BYTES = 500;
 
-function fitLiveCommentary(text: string): string {
+export function fitLiveCommentary(text: string): string {
   const bytes = Buffer.from(text);
   if (bytes.length <= MAX_COMMENTARY_BYTES) {
     return text;

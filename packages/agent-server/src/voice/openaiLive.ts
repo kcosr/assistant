@@ -12,6 +12,7 @@ interface OpenAiLiveSessionConfig {
   model: string;
   voice: string;
   instructions: string;
+  acknowledgementDelayMs?: number;
   input?: readonly { role: 'user' | 'assistant'; text: string }[];
 }
 
@@ -20,7 +21,7 @@ export async function negotiateOpenAiLiveSession(options: {
   offerSdp: string;
   session: OpenAiLiveSessionConfig;
 }): Promise<{ answerSdp: string; providerCallId: string }> {
-  const { model, voice, instructions, input } = options.session;
+  const { model, voice, instructions, acknowledgementDelayMs, input } = options.session;
   const history = input?.map(({ role, text }) => ({
     type: 'message',
     role,
@@ -38,7 +39,12 @@ export async function negotiateOpenAiLiveSession(options: {
         model,
         instructions,
         audio: { output: { voice } },
-        delegation: { type: 'client' },
+        delegation: {
+          type: 'client',
+          ...(acknowledgementDelayMs !== undefined
+            ? { acknowledgement_delay_ms: acknowledgementDelayMs }
+            : {}),
+        },
         client: {
           data_channel: { allowed_client_events: [], allowed_server_events: [] },
         },

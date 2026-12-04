@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { EnvConfig } from '../envConfig';
 import { resolvePiSdkModel } from '../llm/piSdkProvider';
+import { startSessionMessage } from '../sessionMessages';
 import { CodingToolHost, type ToolContext, type ToolHost } from '../tools';
 import { runLiveDelegation } from './liveDelegation';
 import {
@@ -32,7 +33,12 @@ vi.mock('./openaiLive', () => ({
   OpenAiLiveSideband: vi.fn(),
 }));
 
-vi.mock('./liveDelegation', () => ({ runLiveDelegation: vi.fn() }));
+vi.mock('./liveDelegation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./liveDelegation')>()),
+  runLiveDelegation: vi.fn(),
+}));
+
+vi.mock('../sessionMessages', () => ({ startSessionMessage: vi.fn() }));
 
 vi.mock('../llm/piSdkProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../llm/piSdkProvider')>()),
@@ -241,6 +247,10 @@ describe('VoiceService with GPT-Live', () => {
   const endSession = vi.fn(async () => {});
   const close = vi.fn();
   const callTool = vi.fn(async () => ({ ok: true, title: 'Groceries' }));
+  const getSession = vi.fn(async (sessionId: string) =>
+    sessionId === 'thread-1' ? { sessionId, agentId: 'assistant' } : null,
+  );
+  const getAgent = vi.fn(() => ({ agentId: 'assistant', type: 'chat' }));
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -288,7 +298,11 @@ describe('VoiceService with GPT-Live', () => {
           },
           callTool,
         },
-        createToolContext: makeToolContext,
+        createToolContext: (sessionId) => ({
+          ...makeToolContext(sessionId),
+          sessionIndex: { getSession } as unknown as NonNullable<ToolContext['sessionIndex']>,
+          agentRegistry: { getAgent } as unknown as NonNullable<ToolContext['agentRegistry']>,
+        }),
         toolAllowlist: ['lists_*', 'interaction_end'],
         toolDenylist: ['lists_delete'],
       },
@@ -380,6 +394,109 @@ describe('VoiceService with GPT-Live', () => {
       state: 'closed',
       lastError: null,
     });
+  });
+
+  it('sends the spoken request to the selected thread and speaks its final reply', async () => {
+    vi.mocked(startSessionMessage).mockResolvedValueOnce({
+      response: {
+        status: 'complete',
+        sessionId: 'thread-1',
+        sessionName: 'Voice thread',
+        agentId: 'assistant',
+        created: false,
+        responseId: 'reply-1',
+        response: '**Your tests passed.**',
+        truncated: false,
+        durationMs: 10,
+        toolCallCount: 0,
+        toolCalls: [],
+      },
+    });
+    const { session } = await service.createSession({ delegationSessionId: 'thread-1' });
+    expect(session.delegationSessionId).toBe('thread-1');
+    await service.negotiateOffer({ sessionId: session.id, offerSdp: 'offer' });
+    expect(negotiateOpenAiLiveSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session: expect.objectContaining({
+          instructions: expect.stringContaining('default Assistant chat thread'),
+          acknowledgementDelayMs: 800,
+          input: [],
+        }),
+      }),
+    );
+    await providerEvent({
+      type: 'session.output_transcript.delta',
+      event_id: 'earlier-question',
+      delta: 'Did you mean the unit tests?',
+      start_ms: 0,
+      end_ms: 400,
+    });
+    await speakAndDelegate('Yes, did they pass?');
+
+    expect(send).toHaveBeenNthCalledWith(1, {
+      type: 'session.thinking.append',
+      delegation_id: 'delegation_1',
+      content: '',
+      event_id: expect.any(String),
+    });
+    await vi.waitFor(
+      () =>
+        expect(send).toHaveBeenCalledWith({
+          type: 'session.commentary.append',
+          delegation_id: 'delegation_1',
+          content: 'Your tests passed.',
+          event_id: expect.any(String),
+        }),
+      { timeout: 3_000 },
+    );
+    expect(startSessionMessage).toHaveBeenCalledTimes(1);
+    expect(startSessionMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          sessionId: 'thread-1',
+          content: 'Yes, did they pass?',
+          mode: 'sync',
+          inputType: 'audio',
+          durationMs: 500,
+        }),
+        liveVoice: {
+          signal: expect.any(AbortSignal),
+          promptContext: expect.stringContaining('Assistant: Did you mean the unit tests?'),
+        },
+      }),
+    );
+    expect(resolvePiSdkModel).not.toHaveBeenCalled();
+    expect(runLiveDelegation).not.toHaveBeenCalled();
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unavailable or external thread before creating a call', async () => {
+    await expect(
+      service.createSession({ conversationId: 'invalid-call', delegationSessionId: 'missing' }),
+    ).rejects.toThrow('default voice thread was not found');
+    getAgent.mockReturnValueOnce({ agentId: 'assistant', type: 'external' });
+    await expect(
+      service.createSession({ conversationId: 'invalid-call', delegationSessionId: 'thread-1' }),
+    ).rejects.toThrow('Choose a voice thread with an Assistant chat agent');
+    expect(await service.getConversation('invalid-call')).toBeNull();
+  });
+
+  it('cancels a delegated thread turn when the call closes', async () => {
+    const { session } = await service.createSession({ delegationSessionId: 'thread-1' });
+    await service.negotiateOffer({ sessionId: session.id, offerSdp: 'offer' });
+    let threadSignal: AbortSignal | undefined;
+    vi.mocked(startSessionMessage).mockImplementationOnce(async ({ liveVoice }) => {
+      threadSignal = liveVoice?.signal;
+      return new Promise((_resolve, reject) => {
+        threadSignal?.addEventListener('abort', () => reject(threadSignal?.reason), { once: true });
+      });
+    });
+    await speakAndDelegate('Run the tests.');
+    await vi.waitFor(() => expect(threadSignal).toBeDefined(), { timeout: 3_000 });
+    await service.closeSession(session.id);
+    expect(threadSignal?.aborted).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'session.thinking.append' }));
   });
 
   it('ends a Live call when the backend uses interaction_end', async () => {

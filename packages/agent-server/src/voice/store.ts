@@ -113,6 +113,7 @@ export class VoiceStore {
   async createSession(options: {
     conversationId: VoiceConversationId;
     listsInstanceId: string;
+    delegationSessionId?: string;
   }): Promise<{ session: VoiceSessionRecord; replacedSessionId: VoiceSessionId | undefined }> {
     await this.init();
     const conversation = this.data.conversations.find((c) => c.id === options.conversationId);
@@ -138,6 +139,7 @@ export class VoiceStore {
       state: 'created',
       muted: false,
       listsInstanceId: options.listsInstanceId,
+      ...(options.delegationSessionId ? { delegationSessionId: options.delegationSessionId } : {}),
       providerCallId: null,
       lastError: null,
       sequence: 0,

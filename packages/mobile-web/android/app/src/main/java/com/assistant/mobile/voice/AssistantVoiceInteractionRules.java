@@ -41,7 +41,9 @@ final class AssistantVoiceInteractionRules {
         String responseTurnOriginId,
         String turnSource
     ) {
-        return trim(responseTurnOriginId).isEmpty() && !"scheduled_wakeup".equals(trim(turnSource));
+        String source = trim(turnSource);
+        return "live_voice".equals(source)
+            || (trim(responseTurnOriginId).isEmpty() && !"scheduled_wakeup".equals(source));
     }
 
     static boolean shouldAutoListenForSettledTurn(

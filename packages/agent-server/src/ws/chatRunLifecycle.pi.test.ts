@@ -424,7 +424,10 @@ describe('handleTextInputWithChatCompletions (pi)', () => {
     });
   });
 
-  it('sends input directly to Pi steering while a Pi run is active', async () => {
+  it.each([
+    { behavior: 'steers a regular Pi turn', turnSource: undefined },
+    { behavior: 'queues input during a delegated Live turn', turnSource: 'live_voice' as const },
+  ])('$behavior', async ({ turnSource }) => {
     const steer = vi.fn();
     const queueMessage = vi.fn();
     const sendServerMessageFromHub = vi.fn();
@@ -454,6 +457,7 @@ describe('handleTextInputWithChatCompletions (pi)', () => {
         responseId: 'r1',
         abortController: new AbortController(),
         accumulatedText: '',
+        ...(turnSource ? { turnSource } : {}),
       },
       piAgentRuntime: {
         agent: { steer } as never,
@@ -483,6 +487,15 @@ describe('handleTextInputWithChatCompletions (pi)', () => {
       log: () => undefined,
       eventStore: createTestEventStore(),
     });
+
+    if (turnSource === 'live_voice') {
+      expect(queueMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'Change direction', sessionId: 's1' }),
+      );
+      expect(steer).not.toHaveBeenCalled();
+      expect(sendServerMessageFromHub).not.toHaveBeenCalled();
+      return;
+    }
 
     expect(steer).toHaveBeenCalledWith({
       role: 'user',

@@ -72,6 +72,10 @@ final class AssistantVoiceEventParser {
         }
 
         if ("assistant_done".equals(eventType)) {
+            String turnSource = trim(findStringField(payloadJson, "turnSource", 0));
+            if ("live_voice".equals(turnSource)) {
+                return null;
+            }
             String phase = trim(findStringField(payloadJson, "phase", 0));
             String text = trim(findStringField(payloadJson, "text", 0));
             String turnOriginId = trim(findStringField(payloadJson, "turnOriginId", 0));
@@ -85,7 +89,7 @@ final class AssistantVoiceEventParser {
                     "assistant_response",
                     text,
                     turnOriginId,
-                    trim(findStringField(payloadJson, "turnSource", 0))
+                    turnSource
                 );
             }
         }

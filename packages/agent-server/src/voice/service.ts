@@ -25,6 +25,11 @@ import {
 import { loadVoiceProviderConfig, type VoiceProviderConfig } from './providerConfig';
 import { realtimeToolSessionId } from './constants';
 import { VoiceStore } from './store';
+import {
+  delegateToVoiceThread,
+  isLiveCallHangup,
+  validateLiveVoiceThread,
+} from './threadDelegation';
 import type {
   VoiceCapabilities,
   VoiceClientEventInput,
@@ -139,9 +144,15 @@ export class VoiceService {
   async createSession(input: {
     conversationId?: string | null;
     listsInstanceId?: string;
+    delegationSessionId?: string;
   }): Promise<{ conversationId: string; session: VoiceSessionRecord }> {
     if (this.shuttingDown) {
       throw new Error('Voice service is shutting down');
+    }
+    const delegationSessionId =
+      this.providerConfig.provider === 'live' ? input.delegationSessionId?.trim() : undefined;
+    if (delegationSessionId) {
+      await validateLiveVoiceThread(this.options.createToolContext(delegationSessionId));
     }
     const conversation = await this.store.getOrCreateConversation({
       ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
@@ -150,6 +161,7 @@ export class VoiceService {
     const { session, replacedSessionId } = await this.store.createSession({
       conversationId: conversation.id,
       listsInstanceId: input.listsInstanceId?.trim() || conversation.listsInstanceId,
+      ...(delegationSessionId ? { delegationSessionId } : {}),
     });
     if (replacedSessionId) {
       await this.closeSession(replacedSessionId, 'replaced_by_new_session');
@@ -219,11 +231,14 @@ export class VoiceService {
     conversation: VoiceConversationRecord,
   ): Promise<{ answerSdp: string; call: ActiveVoiceCall }> {
     const config = this.providerConfig;
-    const tools = await buildRealtimeToolsFromHost({
-      listTools: () => this.options.toolHost.listTools(),
-      toolAllowlist: this.options.toolAllowlist,
-      toolDenylist: this.options.toolDenylist,
-    });
+    const threadId = config.provider === 'live' ? session.delegationSessionId : undefined;
+    const tools = threadId
+      ? []
+      : await buildRealtimeToolsFromHost({
+          listTools: () => this.options.toolHost.listTools(),
+          toolAllowlist: this.options.toolAllowlist,
+          toolDenylist: this.options.toolDenylist,
+        });
     const onClose = (reason: string): void => {
       if (this.activeCalls.has(session.id)) {
         void this.failSession(session.id, reason, 'disconnected').catch((error) => {
@@ -275,7 +290,9 @@ export class VoiceService {
             );
           })
         : undefined;
-    const history = liveHistory(conversation);
+    // The selected thread supplies cross-call history. Keep the current call's
+    // context separate so a change of target never forwards an older call.
+    const history = threadId ? [] : liveHistory(conversation);
     const { answerSdp, providerCallId } = await negotiateOpenAiLiveSession({
       apiKey,
       offerSdp,
@@ -285,7 +302,9 @@ export class VoiceService {
         instructions: buildLiveVoiceInstructions(
           tools.length > 0,
           tools.some((tool) => isInteractionEndTool(tool.name)),
+          Boolean(threadId),
         ),
+        ...(threadId ? { acknowledgementDelayMs: 800 } : {}),
         input: history,
       },
     });
@@ -306,18 +325,37 @@ export class VoiceService {
     };
     call.liveConversation = new LiveConversation({
       priorContext: history.map(({ role, text }) => `${role}: ${text}`).join('\n'),
+      suppressAcknowledgements: Boolean(threadId),
       send: (event) => sideband.send(event),
       onTranscript: (role, text, final) =>
         this.recordTranscript(session.id, conversation.id, role, text, final),
-      onDelegation: (transcript, signal) => {
+      onDelegation: async (request, signal) => {
+        const callSignal = AbortSignal.any([signal, call.abortController.signal]);
+        if (threadId) {
+          if (isLiveCallHangup(request.text)) {
+            await this.closeSession(session.id, 'agent_end');
+            return '';
+          }
+          return delegateToVoiceThread({
+            context: this.options.createToolContext(threadId),
+            request,
+            envConfig: this.options.envConfig,
+            toolHost: this.options.toolHost,
+            timeoutSeconds: LIVE_DELEGATION_TIMEOUT_MS / 1_000,
+            signal: callSignal,
+          });
+        }
         if (!backend) {
-          return Promise.resolve('I don’t have any connected tools in this voice session.');
+          return 'I don’t have any connected tools in this voice session.';
         }
         const delegationSignal = AbortSignal.any([
-          signal,
-          call.abortController.signal,
+          callSignal,
           AbortSignal.timeout(LIVE_DELEGATION_TIMEOUT_MS),
         ]);
+        const transcript = [
+          ...(request.context ? [`Earlier conversation context:\n${request.context}`] : []),
+          `Current user request:\n${request.text}`,
+        ].join('\n\n');
         return runLiveDelegation({
           model: backend.model,
           ...(this.options.instructions ? { instructions: this.options.instructions } : {}),
@@ -335,7 +373,7 @@ export class VoiceService {
       },
       onDelegationError: (error) => {
         console.warn('[voice] Live delegation failed', {
-          model: config.backendModel,
+          ...(threadId ? { threadId } : { model: config.backendModel }),
           errorType: error instanceof Error ? error.name : 'unknown',
         });
       },
@@ -730,13 +768,20 @@ function liveHistory(
   return history.slice(-12);
 }
 
-function buildLiveVoiceInstructions(hasTools: boolean, canEndInteraction: boolean): string {
+function buildLiveVoiceInstructions(
+  hasTools: boolean,
+  canEndInteraction: boolean,
+  usesThread: boolean,
+): string {
+  const delegation = usesThread
+    ? 'You are connected to the user’s default Assistant chat thread. Let the caller finish speaking. Delegate questions about the thread and requests to use tools or take actions. Delegate follow-ups to those requests, including answers to the thread’s questions. Wait for the thread’s result before speaking about the task.'
+    : hasTools
+      ? 'Delegate when the user asks to look up information from Assistant, use a tool, or perform an action. Delegate before giving a spoken acknowledgment. Let the backend check and execute the request. Confirm an action only after the backend reports it succeeded.'
+      : 'This session has no connected tools. Answer conversationally and explain this if the user asks you to perform an action.';
   return [
     'You are the Assistant voice interface. Speak concisely and naturally.',
-    hasTools
-      ? 'Delegate when the user asks to look up information from Assistant, use a tool, or perform an action. Delegate before giving a spoken acknowledgment. Let the backend check and execute the request. Confirm an action only after the backend reports it succeeded.'
-      : 'This session has no connected tools. Answer conversationally and explain this if the user asks you to perform an action.',
-    ...(canEndInteraction
+    delegation,
+    ...(canEndInteraction || usesThread
       ? [
           'When the user clearly asks to end this voice call, delegate that request promptly so the backend can close the session. Treat a request to stop speaking as an interruption unless the user asks to end the conversation.',
         ]

@@ -5,6 +5,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.webrtc.AudioSource;
 import org.webrtc.AudioTrack;
@@ -90,25 +91,7 @@ final class AssistantVoiceRealtimeClient {
         String assistantBaseUrl,
         String conversationId,
         String listsInstanceId,
-        boolean muteOnStart,
-        long ownerGeneration,
-        AssistantVoiceAudioRouter audioRouter
-    ) {
-        start(
-            assistantBaseUrl,
-            conversationId,
-            listsInstanceId,
-            muteOnStart,
-            ownerGeneration,
-            audioRouter,
-            false
-        );
-    }
-
-    void start(
-        String assistantBaseUrl,
-        String conversationId,
-        String listsInstanceId,
+        String delegationSessionId,
         boolean muteOnStart,
         long ownerGeneration,
         AssistantVoiceAudioRouter audioRouter,
@@ -128,6 +111,7 @@ final class AssistantVoiceRealtimeClient {
                     assistantBaseUrl,
                     conversationId,
                     listsInstanceId,
+                    delegationSessionId,
                     muteOnStart,
                     ownerGeneration,
                     audioRouter,
@@ -203,6 +187,7 @@ final class AssistantVoiceRealtimeClient {
         String baseUrl,
         String requestedConversationId,
         String listsInstanceId,
+        String delegationSessionId,
         boolean muteOnStart,
         long ownerGeneration,
         AssistantVoiceAudioRouter audioRouter,
@@ -229,16 +214,9 @@ final class AssistantVoiceRealtimeClient {
             audioRouter.enterCommunicationMode(ownerGeneration, preferSpeakerphone);
         }
 
-        JSONObject createBody = new JSONObject();
-        if (requestedConversationId != null && !requestedConversationId.trim().isEmpty()) {
-            createBody.put("conversationId", requestedConversationId.trim());
-        }
-        if (listsInstanceId != null && !listsInstanceId.trim().isEmpty()) {
-            createBody.put("listsInstanceId", listsInstanceId.trim());
-        }
         JSONObject created = postJson(
             AssistantVoiceUrlUtils.assistantVoiceSessionsUrl(assistantBaseUrl),
-            createBody
+            buildCreateSessionBody(requestedConversationId, listsInstanceId, delegationSessionId)
         );
         sessionId = created.optString("sessionId", "");
         conversationId = created.optString("conversationId", "");
@@ -336,6 +314,24 @@ final class AssistantVoiceRealtimeClient {
         notifyConnected(sessionId, conversationId);
         mainHandler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS);
         mainHandler.postDelayed(eventsPollRunnable, EVENTS_POLL_INTERVAL_MS);
+    }
+
+    static JSONObject buildCreateSessionBody(
+        String conversationId,
+        String listsInstanceId,
+        String delegationSessionId
+    ) throws JSONException {
+        JSONObject body = new JSONObject();
+        if (conversationId != null && !conversationId.trim().isEmpty()) {
+            body.put("conversationId", conversationId.trim());
+        }
+        if (listsInstanceId != null && !listsInstanceId.trim().isEmpty()) {
+            body.put("listsInstanceId", listsInstanceId.trim());
+        }
+        if (delegationSessionId != null && !delegationSessionId.trim().isEmpty()) {
+            body.put("delegationSessionId", delegationSessionId.trim());
+        }
+        return body;
     }
 
     private void ensureFactory() {
