@@ -12,6 +12,22 @@ describe('getWebClientElements', () => {
     document.body.innerHTML = '';
   });
 
+  it('includes the reminder Focus checkbox in the main Settings dropdown', () => {
+    const html = fs.readFileSync(
+      path.resolve(process.cwd(), 'packages/web-client/public/index.html'),
+      'utf8',
+    );
+    const dom = new JSDOM(html);
+    document.body.innerHTML = dom.window.document.body.innerHTML;
+
+    const elements = getWebClientElements();
+
+    expect(elements?.listReminderFocusCheckbox?.type).toBe('checkbox');
+    expect(elements?.listReminderFocusCheckbox?.closest('#settings-dropdown')).toBe(
+      elements?.settingsDropdown,
+    );
+  });
+
   it('returns the voice settings controls when present', () => {
     const html = fs.readFileSync(
       path.resolve(process.cwd(), 'packages/web-client/public/index.html'),

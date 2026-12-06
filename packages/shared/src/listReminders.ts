@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+export const LIST_REMINDER_FOCUS_SETTING = 'focusRemindedItems';
+
+export function isListReminderFocusEnabled(settings?: Record<string, unknown>): boolean {
+  return settings?.[LIST_REMINDER_FOCUS_SETTING] !== false;
+}
+
 export const ListReminderTimeSchema = z
   .string()
   .datetime({ offset: true })

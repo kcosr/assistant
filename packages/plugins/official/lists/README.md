@@ -84,6 +84,11 @@ Due reminders appear in **Notifications** and follow the existing standalone spe
 Android. Tap the notification to open its list or item. The server delivers overdue reminders
 after it restarts.
 
+The toolbar's **Bring reminded items to the top of Focus** setting defaults to on. When an item
+reminder fires, the server puts the original item at the top of its Lists profile's Focus view.
+Turn it off to receive the reminder notification only. The setting applies across all Lists profiles
+on the server, including to pending reminders when they fire.
+
 ## Focus View
 
 Focus is a virtual list with the fixed id `__focus__`. It stores ordered references to existing

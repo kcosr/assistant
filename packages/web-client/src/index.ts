@@ -143,6 +143,7 @@ import { exportSelfContainedChatPanelHtml } from './utils/chatPanelHtmlExport';
 import { ToolOutputPreferencesClient } from './utils/toolOutputPreferences';
 import { ThinkingPreferencesClient } from './utils/thinkingPreferences';
 import { PluginSettingsClient } from './utils/pluginSettingsClient';
+import { bindListReminderFocusCheckbox } from './utils/listReminderFocusSetting';
 import { PluginBundleLoader } from './utils/pluginBundleLoader';
 import { showToast } from './utils/toast';
 import { ICONS } from './utils/icons';
@@ -570,6 +571,7 @@ async function main(): Promise<void> {
     includeContextCheckbox: includeContextCheckboxEl,
     showContextCheckbox: showContextCheckboxEl,
     listInsertAtTopCheckbox: listInsertAtTopCheckboxEl,
+    listReminderFocusCheckbox: listReminderFocusCheckboxEl,
     listItemSingleClickSelect: listItemSingleClickSelectEl,
     globalAqlTagChipClickBehaviorSelect: globalAqlTagChipClickBehaviorSelectEl,
     listInlineCustomFieldEditingCheckbox: listInlineCustomFieldEditingCheckboxEl,
@@ -4195,6 +4197,9 @@ async function main(): Promise<void> {
     applyTagColorsToRoot(document.body);
   });
 
+  const refreshListReminderFocusSetting = listReminderFocusCheckboxEl
+    ? bindListReminderFocusCheckbox(listReminderFocusCheckboxEl, pluginSettingsClient, showToast)
+    : undefined;
   const settingsDropdownController = new SettingsDropdownController({
     dropdown: settingsDropdown,
     toggleButton: controlsToggleButtonEl,
@@ -4610,6 +4615,9 @@ async function main(): Promise<void> {
   controlsToggleButtonEl.addEventListener('click', () => {
     layoutDropdownController?.toggle(false);
     windowDropdownController?.toggle(false);
+    if (settingsDropdownController.isDropdownOpen()) {
+      void refreshListReminderFocusSetting?.();
+    }
   });
 
   panelLauncherController = panelWorkspace

@@ -39,6 +39,7 @@ export interface WebClientElements {
   includeContextCheckbox: HTMLInputElement | null;
   showContextCheckbox: HTMLInputElement | null;
   listInsertAtTopCheckbox: HTMLInputElement | null;
+  listReminderFocusCheckbox: HTMLInputElement | null;
   listItemSingleClickSelect: HTMLSelectElement | null;
   globalAqlTagChipClickBehaviorSelect: HTMLSelectElement | null;
   listInlineCustomFieldEditingCheckbox: HTMLInputElement | null;
@@ -157,6 +158,7 @@ export function getWebClientElements(): WebClientElements | null {
   const includeContextCheckbox = getElement<HTMLInputElement>('include-context-checkbox');
   const showContextCheckbox = getElement<HTMLInputElement>('show-context-checkbox');
   const listInsertAtTopCheckbox = getElement<HTMLInputElement>('list-insert-at-top-checkbox');
+  const listReminderFocusCheckbox = getElement<HTMLInputElement>('list-reminder-focus-checkbox');
   const listItemSingleClickSelect = getElement<HTMLSelectElement>('list-item-single-click-select');
   const globalAqlTagChipClickBehaviorSelect = getElement<HTMLSelectElement>(
     'global-aql-tag-chip-click-select',
@@ -271,6 +273,7 @@ export function getWebClientElements(): WebClientElements | null {
     includeContextCheckbox,
     showContextCheckbox,
     listInsertAtTopCheckbox,
+    listReminderFocusCheckbox,
     listItemSingleClickSelect,
     globalAqlTagChipClickBehaviorSelect,
     listInlineCustomFieldEditingCheckbox,

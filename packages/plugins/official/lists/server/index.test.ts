@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { CombinedPluginManifest } from '@assistant/shared';
+import type { CombinedPluginManifest, NotificationTarget } from '@assistant/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionHub } from '../../../../agent-server/src/sessionHub';
@@ -59,6 +59,13 @@ describe('list reminders', () => {
       throw new Error('Expected list operations and reminder delivery');
     }
     return { operations, listReminders };
+  }
+
+  function createDelivery(isFocusPromotionEnabled = async () => true) {
+    const broadcastToAll = vi.fn();
+    const sessionHub = { broadcastToAll } as unknown as SessionHub;
+    const publish = vi.fn(async ({ target }: { target: NotificationTarget }) => target);
+    return { broadcastToAll, publish, options: { sessionHub, publish, isFocusPromotionEnabled } };
   }
 
   it('sets, reschedules and clears an optional list reminder through list operations', async () => {
@@ -173,19 +180,20 @@ describe('list reminders', () => {
       list.reminder,
       task.reminder,
     ]);
-    const broadcastToAll = vi.fn();
-    const sessionHub = { broadcastToAll } as unknown as SessionHub;
-    const publish = vi.fn().mockRejectedValueOnce(new Error('Could not publish'));
-    await expect(
-      restarted.listReminders.deliver({ id: task.reminder.id, sessionHub, publish }),
-    ).rejects.toThrow('Could not publish');
+    const { broadcastToAll, publish, options } = createDelivery();
+    publish.mockRejectedValueOnce(new Error('Could not publish'));
+    const deliver = (id: string) => restarted.listReminders.deliver({ id, ...options });
+    await expect(deliver(task.reminder.id)).rejects.toThrow('Could not publish');
     expect((await restarted.listReminders.list()).reminders).toEqual([
       list.reminder,
       task.reminder,
     ]);
     expect(broadcastToAll).not.toHaveBeenCalled();
+    await expect(
+      restarted.operations['focus-items']({ instance_id: 'personal' }, ctx),
+    ).resolves.toEqual([]);
 
-    await restarted.listReminders.deliver({ id: task.reminder.id, sessionHub, publish });
+    await deliver(task.reminder.id);
     expect(publish).toHaveBeenLastCalledWith({
       title: 'Pay rent',
       target: { type: 'list_item', instanceId: 'personal', listId: list.id, itemId: task.id },
@@ -196,7 +204,13 @@ describe('list reminders', () => {
           instance_id: 'personal',
           action: 'item_updated',
           item: expect.objectContaining({ id: task.id }),
+          refresh: true,
         }),
+      }),
+    );
+    expect(broadcastToAll).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({ instance_id: 'personal', action: 'focus_updated' }),
       }),
     );
     await expect(
@@ -205,17 +219,85 @@ describe('list reminders', () => {
         ctx,
       ),
     ).resolves.not.toHaveProperty('reminder');
-    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    await deliver(list.reminder.id);
     expect(publish).toHaveBeenLastCalledWith({
       title: 'Bills',
       target: { type: 'list', instanceId: 'personal', listId: list.id },
     });
-    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    await deliver(list.reminder.id);
     expect(publish).toHaveBeenCalledTimes(3);
-    expect(await (await initialize()).listReminders.list()).toEqual({
+    const reloaded = await initialize();
+    expect(await reloaded.listReminders.list()).toEqual({
       reminders: [],
       retryNeeded: false,
     });
+    await expect(reloaded.operations['focus-items']({ instance_id: 'work' }, ctx)).resolves.toEqual(
+      [],
+    );
+    await expect(
+      reloaded.operations['focus-items']({ instance_id: 'personal' }, ctx),
+    ).resolves.toMatchObject([{ id: task.id, position: 0, sourceListId: list.id }]);
+  });
+
+  it.each([
+    { name: 'adds a reminded item to the top', enabled: true, alreadyFocused: false },
+    { name: 'moves a focused item to the top', enabled: true, alreadyFocused: true },
+    { name: 'keeps Focus membership when promotion is off', enabled: false, alreadyFocused: false },
+    { name: 'keeps Focus order when promotion is off', enabled: false, alreadyFocused: true },
+  ])('$name', async ({ enabled, alreadyFocused }) => {
+    const { operations, listReminders } = await initialize();
+    const ctx = createTestContext();
+    const list = (await operations.create({ name: 'Inbox' }, ctx)) as ListDefinition;
+    const first = (await operations['item-add'](
+      { listId: list.id, title: 'First task' },
+      ctx,
+    )) as ListItem;
+    const due = (await operations['item-add'](
+      { listId: list.id, title: 'Due task', reminder_at: reminderTime },
+      ctx,
+    )) as ListItem & { reminder: NonNullable<ListItem['reminder']> };
+    await operations['focus-add']({ itemId: first.id }, ctx);
+    if (alreadyFocused) {
+      await operations['focus-add']({ itemId: due.id }, ctx);
+    }
+
+    vi.setSystemTime(new Date(reminderTime));
+    const { publish, options } = createDelivery(async () => enabled);
+    await listReminders.deliver({ id: due.reminder.id, ...options });
+
+    const previousOrder = alreadyFocused ? [first.id, due.id] : [first.id];
+    const expectedOrder = enabled ? [due.id, first.id] : previousOrder;
+    await expect(operations['focus-items']({}, ctx)).resolves.toMatchObject(
+      expectedOrder.map((id, position) => ({ id, position })),
+    );
+    expect(publish).toHaveBeenCalledOnce();
+    expect((await listReminders.list()).reminders).toEqual([]);
+  });
+
+  it('retries Focus promotion after a settings read fails', async () => {
+    const { operations, listReminders } = await initialize();
+    const ctx = createTestContext();
+    const list = (await operations.create({ name: 'Inbox' }, ctx)) as ListDefinition;
+    const task = (await operations['item-add'](
+      { listId: list.id, title: 'Pay rent', reminder_at: reminderTime },
+      ctx,
+    )) as ListItem & { reminder: NonNullable<ListItem['reminder']> };
+
+    vi.setSystemTime(new Date(reminderTime));
+    const readSetting = vi
+      .fn(async () => true)
+      .mockRejectedValueOnce(new Error('Unreadable settings'));
+    const { options } = createDelivery(readSetting);
+    const deliver = () => listReminders.deliver({ id: task.reminder.id, ...options });
+    await expect(deliver()).rejects.toThrow('Unreadable settings');
+    expect((await listReminders.list()).reminders).toEqual([task.reminder]);
+    await expect(operations['focus-items']({}, ctx)).resolves.toEqual([]);
+
+    await deliver();
+    expect((await listReminders.list()).reminders).toEqual([]);
+    await expect(operations['focus-items']({}, ctx)).resolves.toMatchObject([
+      { id: task.id, position: 0 },
+    ]);
   });
 
   it('does not deliver an occurrence after a queued reschedule', async () => {
@@ -227,9 +309,8 @@ describe('list reminders', () => {
     )) as ListDefinition & { reminder: NonNullable<ListDefinition['reminder']> };
     vi.setSystemTime(new Date(reminderTime));
     const reschedule = operations.update({ id: list.id, reminder_at: laterTime }, ctx);
-    const publish = vi.fn();
-    const sessionHub = { broadcastToAll: vi.fn() } as unknown as SessionHub;
-    const deliver = listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    const { publish, options } = createDelivery();
+    const deliver = listReminders.deliver({ id: list.reminder.id, ...options });
     await Promise.all([reschedule, deliver]);
     expect(publish).not.toHaveBeenCalled();
     expect((await listReminders.list()).reminders).toEqual([
@@ -256,9 +337,8 @@ describe('list reminders', () => {
       reminders: [list.reminder],
       retryNeeded: false,
     });
-    const publish = vi.fn();
-    const sessionHub = { broadcastToAll: vi.fn() } as unknown as SessionHub;
-    await restarted.listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    const { publish, options } = createDelivery();
+    await restarted.listReminders.deliver({ id: list.reminder.id, ...options });
     expect(publish).toHaveBeenCalledTimes(1);
     expect((await (await initialize()).listReminders.list()).reminders).toEqual([]);
   });
@@ -285,9 +365,8 @@ describe('list reminders', () => {
       retryNeeded: true,
     });
 
-    const publish = vi.fn();
-    const sessionHub = { broadcastToAll: vi.fn() } as unknown as SessionHub;
-    const deliver = () => listReminders.deliver({ id: list.reminder.id, sessionHub, publish });
+    const { publish, options } = createDelivery();
+    const deliver = () => listReminders.deliver({ id: list.reminder.id, ...options });
     await deliver();
     expect(publish).toHaveBeenLastCalledWith({
       title: 'Inbox',
@@ -311,6 +390,71 @@ describe('list reminders', () => {
       reminders: [],
       retryNeeded: false,
     });
+  });
+
+  it('promotes a healthy item once when an unreadable profile contains a duplicate', async () => {
+    const { operations } = await initialize();
+    const ctx = createTestContext();
+    const list = (await operations.create(
+      { instance_id: 'personal', name: 'Inbox' },
+      ctx,
+    )) as ListDefinition;
+    const task = (await operations['item-add'](
+      { instance_id: 'personal', listId: list.id, title: 'Pay rent', reminder_at: reminderTime },
+      ctx,
+    )) as ListItem & { reminder: NonNullable<ListItem['reminder']> };
+    const workDir = path.join(dataDir, 'work');
+    const workFile = path.join(workDir, 'lists.json');
+    const movedSnapshot = await fs.readFile(path.join(dataDir, 'personal', 'lists.json'), 'utf-8');
+    await fs.mkdir(workDir, { recursive: true });
+    await fs.writeFile(workFile, '{broken', 'utf-8');
+
+    vi.setSystemTime(new Date(reminderTime));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const restarted = await initialize();
+    const { publish, options } = createDelivery();
+    const deliver = () => restarted.listReminders.deliver({ id: task.reminder.id, ...options });
+    const originalTarget: NotificationTarget = {
+      type: 'list_item',
+      instanceId: 'personal',
+      listId: list.id,
+      itemId: task.id,
+    };
+    await deliver();
+    expect(publish).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenCalledWith({ title: task.title, target: originalTarget });
+    expect(await restarted.listReminders.list()).toEqual({ reminders: [], retryNeeded: true });
+    await expect(
+      restarted.operations['focus-items']({ instance_id: 'personal' }, ctx),
+    ).resolves.toMatchObject([{ id: task.id, position: 0 }]);
+
+    const first = (await restarted.operations['item-add'](
+      { instance_id: 'personal', listId: list.id, title: 'First task' },
+      ctx,
+    )) as ListItem;
+    await restarted.operations['focus-add'](
+      { instance_id: 'personal', itemId: first.id, position: 0 },
+      ctx,
+    );
+
+    await fs.writeFile(workFile, movedSnapshot, 'utf-8');
+    publish.mockResolvedValueOnce(originalTarget);
+    await deliver();
+    expect(publish).toHaveBeenLastCalledWith({
+      title: task.title,
+      target: { ...originalTarget, instanceId: 'work' },
+    });
+    expect((await restarted.listReminders.list()).reminders).toEqual([]);
+    await expect(
+      restarted.operations['focus-items']({ instance_id: 'work' }, ctx),
+    ).resolves.toEqual([]);
+    await expect(
+      restarted.operations['focus-items']({ instance_id: 'personal' }, ctx),
+    ).resolves.toMatchObject([
+      { id: first.id, position: 0 },
+      { id: task.id, position: 1 },
+    ]);
   });
 
   it('allows clearing but blocks setting reminders while notifications are disabled', async () => {

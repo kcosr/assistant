@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -67,8 +68,8 @@ export class PluginSettingsStore {
   private readonly filePath: string;
   private initialised = false;
 
-  constructor(filePath: string) {
-    this.filePath = filePath;
+  constructor(dataDir: string) {
+    this.filePath = path.join(dataDir, 'plugin-settings.json');
   }
 
   async getSettings(pluginId: string): Promise<PluginSettings> {
@@ -136,25 +137,9 @@ export class PluginSettingsStore {
       if (anyErr && anyErr.code === 'ENOENT') {
         return {};
       }
-      console.error('Failed to read plugin settings file', err);
-      return {};
+      throw err;
     }
-
-    let raw: unknown;
-    try {
-      raw = JSON.parse(content) as unknown;
-    } catch (err) {
-      console.error('Failed to parse plugin settings file', err);
-      return {};
-    }
-
-    const parsed = PluginSettingsRecordSchema.safeParse(raw);
-    if (!parsed.success) {
-      console.error('Invalid plugin settings file content', parsed.error);
-      return {};
-    }
-
-    return parsed.data;
+    return PluginSettingsRecordSchema.parse(JSON.parse(content));
   }
 
   private async ensureFileDirectory(): Promise<void> {
@@ -171,11 +156,14 @@ export class PluginSettingsStore {
   }
 
   private async writeAll(settings: Record<string, PluginSettings>): Promise<void> {
+    const nextFile = `${this.filePath}.${randomUUID()}.tmp`;
     try {
       await this.ensureFileDirectory();
       const json = JSON.stringify(settings, null, 2);
-      await fs.writeFile(this.filePath, `${json}\n`, 'utf8');
+      await fs.writeFile(nextFile, `${json}\n`, 'utf8');
+      await fs.rename(nextFile, this.filePath);
     } catch (err) {
+      await fs.unlink(nextFile).catch(() => undefined);
       console.error('Failed to write plugin settings file', err);
       throw err;
     }
