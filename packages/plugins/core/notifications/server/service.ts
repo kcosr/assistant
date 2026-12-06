@@ -1,4 +1,4 @@
-import type { ServerMessage } from '@assistant/shared';
+import type { NotificationTarget, ServerMessage } from '@assistant/shared';
 
 import type { SessionHub } from '../../../../agent-server/src/sessionHub';
 import type { SessionIndex, SessionSummary } from '../../../../agent-server/src/sessionIndex';
@@ -249,6 +249,12 @@ export async function createNotificationRecord(
 
 export async function getNotificationDeliveryKeys(prefix: string): Promise<string[]> {
   return requireStore().getDeliveryKeys(prefix);
+}
+
+export async function getNotificationDeliveryTarget(
+  key: string,
+): Promise<NotificationTarget | undefined> {
+  return requireStore().getDeliveryTarget(key);
 }
 
 export async function acknowledgeNotificationDeliveries(keys: string[]): Promise<void> {

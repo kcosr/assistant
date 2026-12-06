@@ -1,8 +1,16 @@
-import type { ListReminder, NotificationTarget } from '@assistant/shared';
+import {
+  isListReminderFocusEnabled,
+  type ListReminder,
+  type NotificationTarget,
+} from '@assistant/shared';
+import { ZodError } from 'zod';
+
+import type { PluginSettingsStore } from '../plugins/pluginSettingsStore';
 import type { SessionHub } from '../sessionHub';
 import {
   acknowledgeNotificationDeliveries,
   getNotificationDeliveryKeys,
+  getNotificationDeliveryTarget,
   isNotificationsServiceInitialized,
 } from '../../../plugins/core/notifications/server/service';
 import { publishReminderNotification } from './reminderNotification';
@@ -17,7 +25,11 @@ export interface ListReminderSource {
   deliver(options: {
     id: string;
     sessionHub: SessionHub;
-    publish: (delivery: { target: NotificationTarget; title: string }) => Promise<void>;
+    publish: (delivery: {
+      target: NotificationTarget;
+      title: string;
+    }) => Promise<NotificationTarget | undefined>;
+    isFocusPromotionEnabled: () => Promise<boolean>;
   }): Promise<void>;
 }
 
@@ -32,6 +44,7 @@ export class ListReminderService {
   constructor(
     private readonly source: ListReminderSource,
     private readonly sessionHub: SessionHub,
+    private readonly pluginSettingsStore: Pick<PluginSettingsStore, 'getSettings'>,
   ) {}
 
   async initialize(): Promise<void> {
@@ -121,20 +134,36 @@ export class ListReminderService {
     }
   }
 
+  private async isFocusPromotionEnabled(): Promise<boolean> {
+    try {
+      const { settings } = await this.pluginSettingsStore.getSettings('lists');
+      return isListReminderFocusEnabled(settings);
+    } catch (error) {
+      if (error instanceof SyntaxError || error instanceof ZodError) {
+        console.warn('[list-reminders] Invalid plugin-settings.json. Skipping Focus promotion.');
+        return false;
+      }
+      throw error;
+    }
+  }
+
   private async deliver(id: string): Promise<void> {
     if (!this.unsubscribe || !this.scheduled.has(id)) return;
     try {
+      const deliveryKey = DELIVERY_KEY_PREFIX + id;
       await this.source.deliver({
         id,
         sessionHub: this.sessionHub,
+        isFocusPromotionEnabled: () => this.isFocusPromotionEnabled(),
         publish: async ({ target, title }) => {
           await publishReminderNotification({
             reminderId: id,
-            idempotencyKey: DELIVERY_KEY_PREFIX + id,
+            idempotencyKey: deliveryKey,
             target,
             text: target.type === 'list' ? `Review ${title}` : title,
             sessionHub: this.sessionHub,
           });
+          return getNotificationDeliveryTarget(deliveryKey);
         },
       });
       this.timers.cancel(id);

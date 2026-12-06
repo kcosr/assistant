@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-import { NotificationTargetSchema } from '@assistant/shared';
+import { NotificationTargetSchema, type NotificationTarget } from '@assistant/shared';
 
 import type {
   CreateNotificationInput,
@@ -17,6 +17,7 @@ import type {
 interface StoreData {
   notifications: NotificationRecord[];
   deliveryKeys?: string[];
+  deliveryTargets?: Record<string, NotificationTarget>;
 }
 
 export interface NotificationSnapshot {
@@ -141,13 +142,21 @@ export class NotificationsStore {
       const content = await readFile(this.dataPath, 'utf-8');
       const parsed = JSON.parse(content) as StoreData;
       if (Array.isArray(parsed.notifications)) {
+        const deliveryKeys = Array.isArray(parsed.deliveryKeys)
+          ? parsed.deliveryKeys.filter((key) => typeof key === 'string')
+          : undefined;
+        const deliveryTargets = Object.fromEntries(
+          (deliveryKeys ?? []).flatMap((key) => {
+            const target = NotificationTargetSchema.safeParse(parsed.deliveryTargets?.[key]);
+            return target.success ? [[key, target.data] as const] : [];
+          }),
+        );
         this.data = {
           notifications: parsed.notifications
             .filter((notification): notification is NotificationRecord => !!notification)
             .map(normalizeStoredNotification),
-          ...(Array.isArray(parsed.deliveryKeys)
-            ? { deliveryKeys: parsed.deliveryKeys.filter((key) => typeof key === 'string') }
-            : {}),
+          ...(deliveryKeys ? { deliveryKeys } : {}),
+          ...(Object.keys(deliveryTargets).length > 0 ? { deliveryTargets } : {}),
         };
       }
     } catch (err) {
@@ -238,6 +247,15 @@ export class NotificationsStore {
     });
   }
 
+  async getDeliveryTarget(key: string): Promise<NotificationTarget | undefined> {
+    return this.exclusive(async () => {
+      await this.ensureLoaded();
+      const targets = this.data.deliveryTargets;
+      const target = targets && Object.hasOwn(targets, key) ? targets[key] : undefined;
+      return target ? { ...target } : undefined;
+    });
+  }
+
   async acknowledgeDeliveries(keys: string[]): Promise<void> {
     if (keys.length === 0) {
       return;
@@ -251,6 +269,14 @@ export class NotificationsStore {
         return;
       }
       const next = { ...this.data, deliveryKeys: remaining };
+      if (next.deliveryTargets) {
+        const targets = Object.entries(next.deliveryTargets).filter(([key]) => !acknowledged.has(key));
+        if (targets.length > 0) {
+          next.deliveryTargets = Object.fromEntries(targets);
+        } else {
+          delete next.deliveryTargets;
+        }
+      }
       await this.save(next);
       this.data = next;
     });
@@ -286,11 +312,17 @@ export class NotificationsStore {
     this.data = {
       ...previous,
       notifications: [record, ...previous.notifications],
-      // Keep the delivery key after dismissing or pruning its notification.
-      ...(deliveryKey !== undefined
-        ? { deliveryKeys: [...(previous.deliveryKeys ?? []), deliveryKey] }
-        : {}),
     };
+    // Keep delivery receipts after dismissing or pruning their notifications.
+    if (deliveryKey !== undefined) {
+      this.data.deliveryKeys = [...(previous.deliveryKeys ?? []), deliveryKey];
+      if (record.target) {
+        this.data.deliveryTargets = {
+          ...previous.deliveryTargets,
+          [deliveryKey]: { ...record.target },
+        };
+      }
+    }
     this.pruneIfNeeded();
     try {
       await this.save();

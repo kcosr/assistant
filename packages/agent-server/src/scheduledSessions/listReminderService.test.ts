@@ -1,9 +1,19 @@
+import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ListReminder, NotificationTarget } from '@assistant/shared';
+import {
+  LIST_REMINDER_FOCUS_SETTING,
+  type ListReminder,
+  type NotificationTarget,
+} from '@assistant/shared';
+import { PluginSettingsStore } from '../plugins/pluginSettingsStore';
 import type { SessionHub } from '../sessionHub';
 import {
   acknowledgeNotificationDeliveries,
   getNotificationDeliveryKeys,
+  getNotificationDeliveryTarget,
 } from '../../../plugins/core/notifications/server/service';
 import { ListReminderService, type ListReminderSource } from './listReminderService';
 import { publishReminderNotification } from './reminderNotification';
@@ -13,6 +23,7 @@ vi.mock('./reminderNotification', () => ({ publishReminderNotification: vi.fn() 
 vi.mock('../../../plugins/core/notifications/server/service', () => ({
   acknowledgeNotificationDeliveries: vi.fn(async () => {}),
   getNotificationDeliveryKeys: vi.fn(async () => []),
+  getNotificationDeliveryTarget: vi.fn(async () => undefined),
   isNotificationsServiceInitialized: vi.fn(() => true),
 }));
 
@@ -28,7 +39,9 @@ const listTarget = {
   listId: 'daily',
 } satisfies NotificationTarget;
 
-function createService() {
+function createService(
+  pluginSettingsStore: Pick<PluginSettingsStore, 'getSettings'> = { getSettings: async () => ({}) },
+) {
   const pending = new Map<string, ListReminder & { target: NotificationTarget; title: string }>();
   let onChange: (() => void) | undefined;
   const list = vi.fn<ListReminderSource['list']>(async () => ({
@@ -53,7 +66,7 @@ function createService() {
     deliver,
   };
   const sessionHub = {} as SessionHub;
-  const service = new ListReminderService(source, sessionHub);
+  const service = new ListReminderService(source, sessionHub, pluginSettingsStore);
   return {
     service,
     list,
@@ -101,6 +114,7 @@ describe('ListReminderService', () => {
       text: 'Review Daily tasks',
       sessionHub: expect.any(Object),
     });
+    expect(getNotificationDeliveryTarget).toHaveBeenCalledWith('list-reminder:overdue');
     service.shutdown();
   });
 
@@ -124,6 +138,43 @@ describe('ListReminderService', () => {
       }),
     );
     service.shutdown();
+  });
+
+  it('reads saved Focus settings and distinguishes missing, invalid, and unreadable data', async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'list-reminder-settings-'));
+    const settingsFile = path.join(dataDir, 'plugin-settings.json');
+    const store = new PluginSettingsStore(dataDir);
+    const { service, set, deliver } = createService(store);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      set('due', 0);
+      await service.initialize();
+      await vi.advanceTimersByTimeAsync(0);
+      const readSetting = deliver.mock.lastCall?.[0].isFocusPromotionEnabled;
+      if (!readSetting) {
+        throw new Error('Expected the due reminder to receive a settings reader');
+      }
+
+      await expect(readSetting()).resolves.toBe(true);
+      await store.updateSettings('lists', { settings: { [LIST_REMINDER_FOCUS_SETTING]: false } });
+      await expect(readSetting()).resolves.toBe(false);
+
+      await writeFile(settingsFile, '{broken');
+      await expect(readSetting()).resolves.toBe(false);
+      await writeFile(settingsFile, '{"lists":{"settings":[]}}');
+      await expect(readSetting()).resolves.toBe(false);
+      expect(warn.mock.calls).toEqual([
+        ['[list-reminders] Invalid plugin-settings.json. Skipping Focus promotion.'],
+        ['[list-reminders] Invalid plugin-settings.json. Skipping Focus promotion.'],
+      ]);
+
+      await unlink(settingsFile);
+      await mkdir(settingsFile);
+      await expect(readSetting()).rejects.toMatchObject({ code: 'EISDIR' });
+    } finally {
+      service.shutdown();
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('retries an interrupted delivery with the same occurrence ID', async () => {

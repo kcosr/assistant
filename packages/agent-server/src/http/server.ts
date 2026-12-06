@@ -35,6 +35,7 @@ export function createHttpServer(options: {
   agentRegistry: AgentRegistry;
   toolHost: ToolHost;
   pluginRegistry?: PluginRegistry;
+  pluginSettingsStore?: PluginSettingsStore;
   searchService?: SearchService;
   eventStore: EventStore;
   scheduledSessionService?: ScheduledSessionService;
@@ -48,6 +49,7 @@ export function createHttpServer(options: {
     agentRegistry,
     toolHost,
     pluginRegistry,
+    pluginSettingsStore = new PluginSettingsStore(config.dataDir),
     searchService,
     eventStore,
     scheduledSessionService,
@@ -70,9 +72,6 @@ export function createHttpServer(options: {
     ...(searchService ? { searchService } : {}),
   };
   const preferencesStore = new PreferencesStore(path.join(config.dataDir, 'preferences.json'));
-  const pluginSettingsStore = new PluginSettingsStore(
-    path.join(config.dataDir, 'plugin-settings.json'),
-  );
 
   const server = http.createServer(async (req, res) => {
     if (!req.url || !req.method) {

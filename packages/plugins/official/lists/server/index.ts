@@ -376,36 +376,51 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
         reminderListeners.delete(onChange);
       };
     },
-    deliver: ({ id, sessionHub, publish }) =>
+    deliver: ({ id, sessionHub, publish, isFocusPromotionEnabled }) =>
       withListsState(async () => {
         const { entries } = await reminderEntries();
         const matches = entries.filter(({ entry }) => entry.reminder.id === id);
-        const due = matches.find(({ entry }) => Date.parse(entry.reminder.runAt) <= Date.now());
+        const now = Date.now();
+        const due = matches.find(({ entry }) => Date.parse(entry.reminder.runAt) <= now);
         if (!due) {
           return;
         }
         const { instanceId, entry } = due;
-        if (entry.type === 'list') {
-          await publish({
-            title: entry.list.name.trim() || 'Untitled list',
-            target: { type: 'list', instanceId, listId: entry.list.id },
-          });
-        } else {
-          await publish({
-            title: entry.item.title.trim() || 'Untitled task',
-            target: {
-              type: 'list_item',
-              instanceId,
-              listId: entry.item.listId,
-              itemId: entry.item.id,
-            },
-          });
-        }
-        // An interrupted cross-instance move can leave the same occurrence in
-        // both stores. A successful delivery consumes every copy of that ID.
+        const deliveredTarget =
+          entry.type === 'list'
+            ? await publish({
+                title: entry.list.name.trim() || 'Untitled list',
+                target: { type: 'list', instanceId, listId: entry.list.id },
+              })
+            : await publish({
+                title: entry.item.title.trim() || 'Untitled task',
+                target: {
+                  type: 'list_item',
+                  instanceId,
+                  listId: entry.item.listId,
+                  itemId: entry.item.id,
+                },
+              });
+
+        // A copy from an interrupted move can surface after the original delivery.
+        // Only the item the notification actually targets can be promoted.
+        const focusTarget =
+          deliveredTarget?.type === 'list_item' &&
+          matches.some(
+            ({ instanceId, entry }) =>
+              instanceId === deliveredTarget.instanceId &&
+              entry.type === 'list_item' &&
+              entry.item.id === deliveredTarget.itemId &&
+              Date.parse(entry.reminder.runAt) <= now,
+          ) &&
+          (await isFocusPromotionEnabled())
+            ? deliveredTarget
+            : undefined;
         const affected = new Map(matches.map(({ instanceId, store }) => [instanceId, store]));
         for (const [affectedInstanceId, store] of affected) {
-          const cleared = await store.clearReminder(id);
+          const promotedItemId =
+            focusTarget?.instanceId === affectedInstanceId ? focusTarget.itemId : undefined;
+          const cleared = await store.clearReminder(id, promotedItemId);
           for (const clearedEntry of cleared) {
             if (clearedEntry.type === 'list') {
               broadcastListsUpdate(
@@ -426,6 +441,7 @@ export function createPlugin(_options: PluginFactoryArgs): PluginModule {
                   action: 'item_updated',
                   item: clearedEntry.item,
                   itemId: clearedEntry.item.id,
+                  ...(clearedEntry.item.id === promotedItemId ? { refresh: true } : {}),
                 },
               );
             }

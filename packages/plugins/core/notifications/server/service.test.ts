@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import type { NotificationTarget } from '@assistant/shared';
+
 describe('notifications service', () => {
   afterEach(() => {
     vi.resetModules();
@@ -65,7 +67,7 @@ describe('notifications service', () => {
       listId: 'today',
       itemId: 'task-1',
     } as const;
-    const deliver = (idempotencyKey: string) =>
+    const deliver = (idempotencyKey: string, notificationTarget: NotificationTarget = target) =>
       service.createNotificationRecord({
         input: {
           kind: 'notification',
@@ -73,7 +75,7 @@ describe('notifications service', () => {
           body: 'Send the report',
           sourceEventId: idempotencyKey,
           voiceMode: 'speak',
-          target,
+          target: notificationTarget,
         },
         source: 'system',
         idempotencyKey,
@@ -97,7 +99,8 @@ describe('notifications service', () => {
       service.shutdownNotificationsService();
       service.initializeNotificationsService(tempDir);
 
-      expect(await deliver('occurrence-1')).toBeNull();
+      expect(await deliver('occurrence-1', { ...target, instanceId: 'personal' })).toBeNull();
+      expect(await service.getNotificationDeliveryTarget('occurrence-1')).toEqual(target);
       expect((await service.getNotificationsStore().list()).total).toBe(0);
       expect(broadcastToAll).toHaveBeenCalledTimes(1);
 
@@ -118,6 +121,10 @@ describe('notifications service', () => {
       expect(await service.getNotificationDeliveryKeys('occurrence-')).toEqual(['occurrence-1']);
       expect(await service.getNotificationsStore().snapshot()).toEqual(previousSnapshot);
       expect(broadcastToAll).toHaveBeenCalledTimes(2);
+      service.shutdownNotificationsService();
+      service.initializeNotificationsService(tempDir);
+      expect(await service.getNotificationDeliveryTarget('occurrence-1')).toEqual(target);
+      expect(await service.getNotificationDeliveryTarget('occurrence-2')).toBeUndefined();
     } finally {
       service.shutdownNotificationsService();
       await rm(tempDir, { recursive: true, force: true });

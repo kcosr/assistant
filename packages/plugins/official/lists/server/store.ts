@@ -177,7 +177,7 @@ export class ListsStore {
     return entries;
   }
 
-  async clearReminder(occurrenceId: string): Promise<ListReminderEntry[]> {
+  async clearReminder(occurrenceId: string, focusItemId?: string): Promise<ListReminderEntry[]> {
     const entries = (await this.getReminderEntries()).filter(
       ({ reminder }) => reminder.id === occurrenceId,
     );
@@ -189,6 +189,9 @@ export class ListsStore {
         delete entry.list.reminder;
       } else {
         delete entry.item.reminder;
+        if (entry.item.id === focusItemId) {
+          this.placeFocusItem(focusItemId, 0);
+        }
       }
     }
     await this.save();
@@ -1051,28 +1054,35 @@ export class ListsStore {
     if (!item) {
       throw new Error(`Item not found: ${params.itemId}`);
     }
-    const entries = this.ensureFocusEntries();
-    const existing = entries.find((entry) => entry.itemId === params.itemId);
-    const now = new Date().toISOString();
-    if (existing) {
-      if (params.position === undefined) {
-        return existing;
-      }
-      existing.updatedAt = now;
-      this.repositionFocusEntry(params.itemId, params.position);
+    const { entry, changed } = this.placeFocusItem(params.itemId, params.position);
+    if (changed) {
       await this.save();
-      return existing;
     }
-    const entry: FocusEntry = {
-      itemId: params.itemId,
+    return entry;
+  }
+
+  private placeFocusItem(
+    itemId: string,
+    position?: number,
+  ): { entry: FocusEntry; changed: boolean } {
+    const entries = this.ensureFocusEntries();
+    const existing = entries.find((entry) => entry.itemId === itemId);
+    if (existing && position === undefined) {
+      return { entry: existing, changed: false };
+    }
+    const now = new Date().toISOString();
+    const entry = existing ?? {
+      itemId,
       position: entries.length,
       addedAt: now,
       updatedAt: now,
     };
-    entries.push(entry);
-    this.repositionFocusEntry(params.itemId, params.position);
-    await this.save();
-    return entry;
+    entry.updatedAt = now;
+    if (!existing) {
+      entries.push(entry);
+    }
+    this.repositionFocusEntry(itemId, position);
+    return { entry, changed: true };
   }
 
   async updateFocusItem(params: { itemId: string; position?: number }): Promise<FocusEntry> {

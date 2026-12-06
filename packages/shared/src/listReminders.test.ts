@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { ListReminderTimeSchema } from './listReminders';
+import {
+  isListReminderFocusEnabled,
+  LIST_REMINDER_FOCUS_SETTING,
+  ListReminderTimeSchema,
+} from './listReminders';
+
+describe('isListReminderFocusEnabled', () => {
+  it('defaults to on and respects an explicit off setting', () => {
+    expect(isListReminderFocusEnabled()).toBe(true);
+    expect(isListReminderFocusEnabled({ [LIST_REMINDER_FOCUS_SETTING]: true })).toBe(true);
+    expect(isListReminderFocusEnabled({ [LIST_REMINDER_FOCUS_SETTING]: false })).toBe(false);
+  });
+});
 
 describe('ListReminderTimeSchema', () => {
   it.each(['2030-05-02T15:00:00Z', '2030-05-02T10:00:00-05:00'])(

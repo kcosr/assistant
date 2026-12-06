@@ -6,6 +6,7 @@ import { AgentRegistry } from './agents';
 import { loadConfig as loadAppConfig, type AppConfig } from './config';
 import { FileEventStore, SessionScopedEventStore } from './events';
 import { DEFAULT_PLUGIN_INSTANCE_ID, resolvePluginInstanceDataDir } from './plugins/instances';
+import { PluginSettingsStore } from './plugins/pluginSettingsStore';
 import { DefaultPluginRegistry, PluginToolHost, type PluginRegistry } from './plugins/registry';
 import { SessionIndex } from './sessionIndex';
 import { SessionHub } from './sessionHub';
@@ -174,8 +175,9 @@ export async function startServer(
 
   const listReminderSource = registeredPlugins.find((entry) => entry.pluginId === 'lists')?.plugin
     .listReminders;
+  const pluginSettingsStore = new PluginSettingsStore(config.dataDir);
   const listReminderService = listReminderSource
-    ? new ListReminderService(listReminderSource, sessionHub)
+    ? new ListReminderService(listReminderSource, sessionHub, pluginSettingsStore)
     : undefined;
   await listReminderService?.initialize();
 
@@ -217,6 +219,7 @@ export async function startServer(
     ...(scheduledSessionService ? { scheduledSessionService } : {}),
     historyProvider,
     ...(pluginRegistry ? { pluginRegistry } : {}),
+    pluginSettingsStore,
     voiceService,
   });
 
