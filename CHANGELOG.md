@@ -59,6 +59,7 @@
 - Added self-contained HTML export from chat panels, preserving rendered chat formatting, offline tool expand/collapse behavior, and embedded attachment previews/downloads. ([#97](https://github.com/kcosr/assistant/pull/97))
 - Added GPT-Live for Android voice calls, including delegation to the saved voice thread and its tools. ([#146](https://github.com/kcosr/assistant/pull/146))
 - Added one-shot reminders for tasks and lists, with notifications that open the corresponding task or list. ([#147](https://github.com/kcosr/assistant/pull/147))
+- Added a default-on setting that puts reminded list items at the top of their profile's Focus. ([#148](https://github.com/kcosr/assistant/pull/148))
 
 ### Changed
 
